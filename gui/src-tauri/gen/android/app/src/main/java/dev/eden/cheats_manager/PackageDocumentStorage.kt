@@ -15,7 +15,7 @@ private val gamePackageExtensions = setOf("nsp", "xci", "nsz", "xcz")
 internal fun isGamePackage(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase() in gamePackageExtensions
 
-/** Read-only persisted document access for user-supplied Switch keys and packages. */
+/** Keeps read access to the prod.keys file and game package selected by the user. */
 internal class PackageDocumentStorage(private val activity: MainActivity) {
     companion object {
         private const val PREFS = "package_documents"

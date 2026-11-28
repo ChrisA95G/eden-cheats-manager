@@ -1,14 +1,15 @@
 # Eden Cheats Manager
 
-EDC lets you browse and manage Switch cheats on Android, Windows and Linux. It can install cheats directly into Eden or, on Android, prepare files for an emulator that imports them.
+EDC lets you browse, install and manage game cheats on Android, Windows and Linux. On desktop, EDC installs cheats in Eden’s `load` folder. On Android, you can install directly into a compatible emulator’s `load` folder or prepare cheats for import.
 
 [Downloads](https://github.com/ChrisA95G/eden-cheats-manager/releases) ·
 [Setup](#quick-start) ·
+[Troubleshooting](docs/troubleshooting.md) ·
 [Report a bug](https://github.com/ChrisA95G/eden-cheats-manager/issues/new)
 
 ## Features
 
-- Scan NSP, XCI, and NSZ/XCZ games and updates into one library.
+- Scan NSP, XCI, and block-compressed NSZ/XCZ games and updates into one library. Decompress solid-compressed packages before scanning.
 - Browse cheats by game and version.
 - Use the included cheat catalog, add your own codes, or fetch cheats from Cheatslips.
 - Manage cheat files in your chosen install folder.
@@ -40,15 +41,14 @@ if you want to use that source.
 1. On Windows or Linux, select your Eden installation’s `load` folder. On Android,
    tap **Choose folder**, select a directory, and confirm with **Use this folder**.
    Choose **Install directly** for the emulator’s existing `load` folder or
-   **Prepare for import** to keep files in a separate folder. EDC uses that
-   folder’s `load` subfolder, creating it if needed.
+   **Prepare for import** to keep files in a separate folder. For imports, you
+   can select `load` itself or its parent. EDC creates `load` if needed.
 2. In **Settings → Game library**, select `prod.keys` and the folder containing
    your game files, then save.
 3. Select a game and choose the version you play.
 4. Choose a cheat and select **Install**. For a direct install, enable the cheat
-   in your emulator. For an import, open the emulator’s importer and select
-   `load/<title ID>` for that game. The import guide is available in
-   **Settings → Cheat install folder**.
+   in your emulator. For an import, open the game’s **Installed** tab in EDC
+   and select the folder shown there (`load/<title ID>`) in your emulator’s importer.
 
 ## Help and license
 

@@ -196,7 +196,7 @@ export async function pickGamePackageFile() {
     directory: false,
     multiple: false,
     title: 'Select a game package',
-    filters: [{ name: 'Nintendo Switch package', extensions: ['nsp', 'xci', 'nsz', 'xcz'] }],
+    filters: [{ name: 'Game package (NSP, XCI, NSZ, XCZ)', extensions: ['nsp', 'xci', 'nsz', 'xcz'] }],
   }));
 }
 
