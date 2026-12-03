@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "android": { "debugApplicationIdSuffix": ".communitybeta" }
+  }
+}
