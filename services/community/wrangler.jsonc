@@ -2,7 +2,9 @@
   "name": "edc-community-beta",
   "main": "worker.mjs",
   "compatibility_date": "2026-10-01",
+  "triggers": { "crons": ["*/5 * * * *"] },
   "observability": { "enabled": false },
+  "send_email": [{ "name": "REPORT_EMAIL" }],
   "d1_databases": [{ "binding": "DB", "database_name": "edc-community-beta", "database_id": "32528a66-b235-45d9-b440-77ee1c894db6" }],
   "ratelimits": [{ "name": "WRITE_LIMITER", "namespace_id": "14617003", "simple": { "limit": 60, "period": 60 } }]
 }

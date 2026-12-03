@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
+import { alertSeriousReports } from './reports.mjs';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -15,7 +16,7 @@ test('sharing, caching, install checks, moderation and private retries', async t
   const config = JSON.parse(await readFile(new URL('wrangler.jsonc',import.meta.url),'utf8'));
   const worker = new Miniflare(convertV4MiniflareOptions({
     modulesRoot:fileURLToPath(root),
-    modules:[config.main,'../../gui/src/lib/domain/community-format.js'].map(path=>({
+    modules:[config.main,'reports.mjs','../../gui/src/lib/domain/community-format.js'].map(path=>({
       type:'ESModule',path:fileURLToPath(new URL(path,import.meta.url)),
     })),
     compatibilityDate:config.compatibility_date, d1Databases:['DB'],
@@ -23,7 +24,7 @@ test('sharing, caching, install checks, moderation and private retries', async t
   }));
   t.after(()=>worker.dispose());
   const db = await worker.getD1Database('DB');
-  for (const migration of ['0001_community.sql']) {
+  for (const migration of ['0001_community.sql','0002_reports.sql','0003_report_alert_lease.sql']) {
     const sql = await readFile(new URL('migrations/'+migration,import.meta.url),'utf8');
     for (const statement of sql.trim().split(/;\s*(?=CREATE |$)/).filter(Boolean)) await db.prepare(statement).run();
   }
@@ -67,6 +68,39 @@ test('sharing, caching, install checks, moderation and private retries', async t
     assert.equal(installText(response.body),installText(normalizeCode(withMaster)));
   }
   assert.equal((await db.prepare('SELECT count(*) AS n FROM install_requests').first()).n,1);
+  const report={token:token(),category:'damage',note:'Game closed unexpectedly.'};
+  for(let i=0;i<2;i++) assert.equal((await send('reports/'+created.revisionId,report)).status,201);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM reports WHERE alerted_at IS NULL').first()).n,1);
+  const alertEnv = { DB:db, SERIOUS_REPORT_WEBHOOK_URL:'https://example.invalid/alerts' };
+  await db.prepare('UPDATE reports SET alert_lease_until=unixepoch()-1 WHERE id=1').run();
+  await assert.rejects(alertSeriousReports(alertEnv, async()=>new Response(null,{status:503})));
+  await alertSeriousReports(alertEnv, async(_url, init)=>{
+    const notice=JSON.parse(init.body);
+    assert.deepEqual(notice,{event:'community.serious-report',id:1,revisionId:created.revisionId});
+    assert.equal(init.headers['Idempotency-Key'],'1');
+    await alertSeriousReports(alertEnv, () => assert.fail('Overlapping alert delivery'));
+    return new Response(null,{status:204});
+  });
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM reports WHERE alerted_at IS NULL').first()).n,0);
+  const emailEnv = {
+    DB:db, SERIOUS_REPORT_EMAIL_FROM:'alerts@example.org', SERIOUS_REPORT_EMAIL_TO:'moderator@example.org',
+    REPORT_EMAIL: { send() { throw Error('Sender unavailable'); } },
+  };
+  await send('reports/'+created.revisionId,{...report,token:token()});
+  await assert.rejects(alertSeriousReports(emailEnv), /Sender unavailable/);
+  const pending = () => db.prepare('SELECT count(*) FROM reports WHERE alerted_at IS NULL').first('count(*)');
+  assert.equal(await pending(),1);
+  emailEnv.REPORT_EMAIL.send = async message => {
+    assert.equal(message.from,emailEnv.SERIOUS_REPORT_EMAIL_FROM);
+    assert.equal(message.to,emailEnv.SERIOUS_REPORT_EMAIL_TO);
+    assert.match(message.subject, /report #2$/);
+    assert(message.text.includes(created.revisionId));
+    assert(!JSON.stringify(message).includes(report.note));
+  };
+  await alertSeriousReports(emailEnv);
+  assert.equal(await pending(),0);
+  assert.equal((await send('install/'+created.revisionId,{token:token()})).status,200);
+
   for (const status of ['hidden','withdrawn']) {
     await db.prepare('UPDATE revisions SET status=?,reason=? WHERE revision_id=?').bind(status,'Under review',created.revisionId).run();
     const resubmission=await share({name:'Renamed again'});

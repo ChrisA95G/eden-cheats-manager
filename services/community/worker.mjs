@@ -1,3 +1,4 @@
+import { alertSeriousReports } from './reports.mjs';
 import { normalizeCode, TERMS_VERSION } from '../../gui/src/lib/domain/community-format.js';
 
 const json = (body, status = 200) => Response.json(body, {status, headers: {'Cache-Control':'no-store'}});
@@ -92,14 +93,37 @@ async function install(request, db, revision) {
   return row ? json(row) : error('This revision is no longer available. Refresh the community catalog.', 410);
 }
 
+async function report(request, env, ctx, revision) {
+  const {category,note,token} = await bodyOf(request);
+  if (!['damage','misleading','rights','other'].includes(category) || typeof note !== 'string' || note.length > 1000 ||
+      typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) return error('Choose a reason and enter at most 1,000 characters.',400);
+  const key = await digest(token);
+  const results = await env.DB.batch([
+    env.DB.prepare(`INSERT INTO reports(revision_id,category,note,token_hash) SELECT revision_id,?,?,?
+      FROM revisions WHERE revision_id=? ON CONFLICT(token_hash) DO NOTHING`).bind(category,note.trim(),key,revision),
+    env.DB.prepare('SELECT revision_id,category,note FROM reports WHERE token_hash=?').bind(key),
+  ]);
+  const saved = results[1].results[0];
+  if (!saved) return error('Unknown revision.',404);
+  if (saved.revision_id !== revision || saved.category !== category || saved.note !== note.trim()) return error('This report token was already used.',409);
+  if (category==='damage') ctx.waitUntil(alertSeriousReports(env));
+  return json({received:true},201);
+}
+
 export default {
-  async fetch(request, env) {
+  scheduled(_event, env, ctx) { ctx.waitUntil(alertSeriousReports(env)); },
+  async fetch(request, env, ctx) {
     try {
       const url = new URL(request.url);
       if (request.method === 'GET' && url.pathname === '/v1/changes') return await changes(url, env.DB);
       if (request.method === 'POST' && url.pathname === '/v1/shares') {
         if (!(await env.WRITE_LIMITER.limit({key:'publish'})).success) return error('Too many submissions. Try again shortly.', 429);
         return await publish(request, env.DB);
+      }
+      const reportRoute = /^\/v1\/reports\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (request.method === 'POST' && reportRoute) {
+        if (!(await env.WRITE_LIMITER.limit({key:'report'})).success) return error('Too many reports. Try again shortly.', 429);
+        return await report(request, env, ctx, reportRoute[1]);
       }
       const match = /^\/v1\/install\/([0-9a-f-]{36})$/.exec(url.pathname);
       if (request.method === 'POST' && match) return await install(request, env.DB, match[1]);
