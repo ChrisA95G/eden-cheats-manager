@@ -1,0 +1,8 @@
+{
+  "name": "edc-community-beta",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-01",
+  "observability": { "enabled": false },
+  "d1_databases": [{ "binding": "DB", "database_name": "edc-community-beta", "database_id": "32528a66-b235-45d9-b440-77ee1c894db6" }],
+  "ratelimits": [{ "name": "WRITE_LIMITER", "namespace_id": "14617003", "simple": { "limit": 60, "period": 60 } }]
+}
