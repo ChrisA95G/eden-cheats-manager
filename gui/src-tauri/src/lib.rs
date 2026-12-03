@@ -1,6 +1,7 @@
 mod android_native;
 mod cheats;
 mod cheatslips;
+mod community;
 mod db;
 mod feedback;
 mod games;
@@ -79,6 +80,12 @@ pub fn run() {
             settings::detect_pc_load_dir,
             settings::get_app_log_path,
             settings::get_platform,
+            community::community_enabled,
+            community::community_share,
+            community::community_ack_share,
+            community::community_catalog,
+            community::community_sync,
+            community::community_status,
             feedback::feedback_enabled,
             feedback::send_feedback,
             // local cheats lookup + custom cheats
