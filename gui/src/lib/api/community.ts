@@ -1,12 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { SharedCode } from '../domain/community-format.js';
+import { TERMS_VERSION } from '../domain/community-format.js';
 
 export type Revision = SharedCode & {entryId:string, revisionId:string};
+export type ShareResult = {localRequest:string, outcome:string, status:string, reason:string, receipt?:string, entryId:string, revisionId:string};
 
 export const enabled = () => invoke<boolean>('community_enabled');
 export const sync = () => invoke<void>('community_sync');
 export const status = () => invoke<{notices:string[],lastSync:number|null}>('community_status');
 export const catalog = (titleId:string) => invoke<Revision[]>('community_catalog', {titleId});
+export const share = (code:SharedCode, rights:boolean) => invoke<ShareResult>('community_share',
+  {code,rights,termsVersion:TERMS_VERSION});
 export const install = (shown:Revision, target:{titleId:string,cheatName:string,destination:string,replace:boolean}, token:string) =>
   invoke<void>('community_install',{shown,target,token});
 export const report = (revisionId:string, category:string, note:string, token:string) =>
@@ -14,3 +18,5 @@ export const report = (revisionId:string, category:string, note:string, token:st
 export function requestToken() {
   return [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2,'0')).join('');
 }
+
+export const acknowledgeShare = (localRequest:string) => invoke<void>('community_ack_share',{localRequest});

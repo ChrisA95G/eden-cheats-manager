@@ -7,6 +7,8 @@
   import * as community from '../api/community';
   import { installText } from '../domain/community-format.js';
   import CommunityReport from './CommunityReport.svelte';
+  import CommunityShare from './CommunityShare.svelte';
+  import { tick } from 'svelte';
   import Icon from './ui/Icon.svelte';
   import Dialog from './ui/Dialog.svelte';
 
@@ -74,6 +76,7 @@
   let groups = $derived(groupCheatEntries(catalog?.cheats ?? []));
   let shared = $state(/** @type {import('../api/community').Revision[]} */ ([]));
   let reporting = $state(/** @type {import('../api/community').Revision|null} */ (null));
+  let shareForm = $state(/** @type {{section:import('../domain/cheats.js').CheatSection,buildId:string}|null} */ (null));
   let sharedReadError = $state('');
   let catalogTitle = $derived(game?.baseTitleId ?? '');
   let sharedGroups = $derived.by(() => {
@@ -96,6 +99,22 @@
     }
     return () => { current=false; };
   });
+  /** @param {string} entryId */
+  async function viewShared(entryId) {
+    shareForm=null; await refreshCommunity();
+    const title=catalogTitle;
+    try {
+      const rows=await community.catalog(title);
+      if (catalogTitle!==title) return;
+      shared=rows; await tick();
+      const row=document.getElementById('community-'+entryId);
+      if (row instanceof HTMLDetailsElement) {
+        const group=row.closest('.build-group');
+        if (group instanceof HTMLDetailsElement) group.open=true;
+        row.open=true; row.scrollIntoView({block:'center'}); row.querySelector('summary')?.focus();
+      } else actionError='The shared cheat is currently unavailable.';
+    } catch (cause) { actionError=message(cause); }
+  }
   let installedIndex = $derived(createInstalledIndex(installed));
   let chosenBuild = $derived(chosen ? evidence(chosen).buildId.toUpperCase() : '');
   let visibleGroups = $derived(chosenBuild ? sharedGroups.filter(group => group.buildId === chosenBuild) : sharedGroups);
@@ -165,7 +184,7 @@
       activeTab = 'catalog'; optionsOpen = false; versionOpen = false; imageFailed = false;
       catalog = null; installed = []; chosen = null; fallback = null;
       catalogError = ''; installedError = ''; actionError = '';
-      reporting = null; working = false; inspecting = false; customOpen = false; confirmation = null;
+      reporting = null; shareForm = null; working = false; inspecting = false; customOpen = false; confirmation = null;
       customBuild = ''; customContent = ''; catalogLoading = false; installedLoading = false;
       if (titleId && hasDestination) {
         const ctx = context();
@@ -377,6 +396,7 @@
                 <div class="cheat-row"><details><summary><Icon name="expand" size={20} /><span>{section.name}{section.custom ? ' · Custom' : ''}</span></summary>
                   {#if group.community.length && section.credits}<small>Credits: {section.credits}</small>{/if}
                   <pre>{section.content}</pre></details>
+                  {#if communityEnabled && section.custom}<button class="md-button md-button--text" onclick={()=>shareForm={section,buildId:group.buildId}}>Share with the community</button>{/if}
                   <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>install(group.buildId,section)}>{present ? 'Replace file' : 'Install'}</button></div>
               {/each}
               {#each group.community as row (row.revisionId)}
@@ -424,6 +444,10 @@
 
 {#if reporting}
   <CommunityReport row={reporting} onclose={()=>reporting=null} onsent={()=>{reporting=null;onnotify({tone:'success',message:'Report sent to the maintainers.'});}} />
+{/if}
+{#if shareForm && game}
+  <CommunityShare gameName={game.baseName} titleId={catalogTitle} buildId={shareForm.buildId} section={shareForm.section}
+    ondispute={row=>{shareForm=null;reporting=row;}} onclose={()=>shareForm=null} onview={viewShared} />
 {/if}
 <Dialog open={customOpen} fullScreen title="Add custom cheat" onclose={()=>customOpen=false}>
   <form id="custom-cheat-form" onsubmit={(event)=>{event.preventDefault();saveCustom();}}>
