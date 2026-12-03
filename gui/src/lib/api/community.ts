@@ -1,0 +1,14 @@
+import { invoke } from '@tauri-apps/api/core';
+import type { SharedCode } from '../domain/community-format.js';
+
+export type Revision = SharedCode & {entryId:string, revisionId:string};
+
+export const enabled = () => invoke<boolean>('community_enabled');
+export const sync = () => invoke<void>('community_sync');
+export const status = () => invoke<{notices:string[],lastSync:number|null}>('community_status');
+export const catalog = (titleId:string) => invoke<Revision[]>('community_catalog', {titleId});
+export const install = (shown:Revision, target:{titleId:string,cheatName:string,destination:string,replace:boolean}, token:string) =>
+  invoke<void>('community_install',{shown,target,token});
+export function requestToken() {
+  return [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2,'0')).join('');
+}

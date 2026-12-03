@@ -12,6 +12,46 @@
   import GameWorkspace from '$lib/components/GameWorkspace.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
 
+  import * as community from '$lib/api/community';
+
+  let communityEnabled = $state(false);
+  let communityVersion = $state(0);
+  let communityError = $state('');
+  let lastCommunitySync = $state(/** @type {number|null} */ (null));
+  let communityNotices = $state(/** @type {string[]} */ ([]));
+  /** @type {Promise<void>|null} */
+  let syncing = null;
+  function refreshCommunity() {
+    if (!communityEnabled || document.visibilityState === 'hidden') return Promise.resolve();
+    if (syncing) return syncing;
+    syncing = (async () => {
+      try { await community.sync(); communityError = ''; }
+      catch (cause) { communityError = errorMessage(cause); }
+      try {
+        const status = await community.status();
+        communityNotices = status.notices;
+        lastCommunitySync = status.lastSync;
+      }
+      catch (cause) { communityError = errorMessage(cause); }
+      communityVersion++;
+    })().finally(() => { syncing = null; });
+    return syncing;
+  }
+  onMount(() => {
+    let mounted = true;
+    void community.enabled().then(enabled => {
+      if (mounted) { communityEnabled = enabled; void refreshCommunity(); }
+    }).catch(() => {});
+    const interval = setInterval(refreshCommunity, 60000);
+    window.addEventListener('online', refreshCommunity);
+    document.addEventListener('visibilitychange', refreshCommunity);
+    return () => {
+      mounted = false; clearInterval(interval);
+      window.removeEventListener('online', refreshCommunity);
+      document.removeEventListener('visibilitychange', refreshCommunity);
+    };
+  });
+
   /** @typedef {import('$lib/api/types.js').AppSettings} AppSettings */
   let platform = $state(/** @type {import('$lib/api/types.js').Platform} */ ('desktop'));
   let settings = $state(/** @type {AppSettings|null} */ (null));
@@ -314,6 +354,13 @@
     onretryandroid={refreshAndroidStatus} />
 {:else}
   <div class="app-frame">
+    {#if communityNotices.length}
+      <aside class="update-notice" aria-label="Community withdrawals"><details>
+        <summary>Review unavailable community cheats ({communityNotices.length})</summary>
+        {#each communityNotices as reason}<p>{reason}</p>{/each}
+        <p>Disable the affected cheat in your emulator. Check any imported copy separately.</p>
+      </details></aside>
+    {/if}
     {#if visibleUpdate}
       <aside class="update-notice" aria-label="App update">
         <div class="update-content">
@@ -325,7 +372,7 @@
       <div class="library-slot"><LibraryPane games={libraryGames} {refreshPhase} {presenceLocation}
         packageLibrary={library.packageLibrary}
         refreshError={library.refreshError} {selectedTitleId} onselect={selectTitle} onrefresh={refreshLibrary} onsettings={openSettings}/></div>
-      <div class="workspace-slot"><GameWorkspace {game} {platform} {settings} packageLibrary={library.packageLibrary}
+      <div class="workspace-slot"><GameWorkspace {lastCommunitySync} {communityEnabled} {communityVersion} {communityError} {refreshCommunity} {game} {platform} {settings} packageLibrary={library.packageLibrary}
         androidPackageStatus={packageStatus} {installMode} {presenceLocation} destinationId={edenAccess?.destinationId ?? ''}
         installFolderLabel={platform === 'android' ? edenAccess?.folderLabel ?? '' : ''} {pendingPicker} {contextRevision} onback={backToLibrary}
         onsettings={openSettings} onpickandroid={pickAndroid} onnotify={notify}/></div>

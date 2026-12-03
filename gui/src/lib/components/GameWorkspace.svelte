@@ -4,6 +4,8 @@
   import { cheatFileName, createInstalledIndex, groupCheatEntries, installedTupleKey } from '../domain/cheats.js';
   import { candidateKey, fallbackCandidate, gameCheatTarget, libraryCandidatesForGame, reconcileCandidate } from '../domain/library.js';
   import { createRequestRevisions } from '../domain/request-revisions.js';
+  import * as community from '../api/community';
+  import { installText } from '../domain/community-format.js';
   import Icon from './ui/Icon.svelte';
   import Dialog from './ui/Dialog.svelte';
 
@@ -14,11 +16,12 @@
    * settings: AppSettings, packageLibrary: import('../api/types.js').ManagedPackageLibrary|null,
    * androidPackageStatus: import('../api/types.js').PackageDiscoveryStatus|null,
    * installMode: import('../api/types.js').InstallMode, installFolderLabel: string,
+   * lastCommunitySync:number|null, communityEnabled:boolean, communityVersion:number, communityError:string, refreshCommunity:()=>Promise<void>,
    * destinationId: string, presenceLocation: string,
    * pendingPicker: {id:number,kind:string}|null, contextRevision: number,
    * onback: ()=>void, onsettings: ()=>void, onpickandroid: (kind:'singlePackage')=>Promise<void>,
    * onnotify: (notice:Notice)=>void}} */
-  let { game, platform, settings, packageLibrary, androidPackageStatus, installMode, installFolderLabel,
+  let { lastCommunitySync, communityEnabled, communityVersion, communityError, refreshCommunity, game, platform, settings, packageLibrary, androidPackageStatus, installMode, installFolderLabel,
     destinationId, presenceLocation, pendingPicker, contextRevision, onback, onsettings, onpickandroid, onnotify } = $props();
 
   const id = $props.id();
@@ -68,9 +71,32 @@
     ...(fallback ? [fallback] : []),
   ]);
   let groups = $derived(groupCheatEntries(catalog?.cheats ?? []));
+  let shared = $state(/** @type {import('../api/community').Revision[]} */ ([]));
+  let sharedReadError = $state('');
+  let catalogTitle = $derived(game?.baseTitleId ?? '');
+  let sharedGroups = $derived.by(() => {
+    const merged = new Map(groups.map(group => [group.buildId, {...group, community: /** @type {import('../api/community').Revision[]} */ ([]) }]));
+    for (const row of shared) {
+      if (row.titleId !== catalogTitle) continue;
+      const group = merged.get(row.buildId) ?? {buildId:row.buildId,credits:'',sections:[],customEntries:[],community:[]};
+      group.community.push(row);
+      merged.set(row.buildId,group);
+    }
+    return [...merged.values()];
+  });
+  $effect(() => {
+    const title = catalogTitle;
+    const generation = communityVersion;
+    let current = true;
+    if (communityEnabled && title) {
+      community.catalog(title).then(rows => { if (current) { shared = rows; sharedReadError=''; } })
+        .catch(cause => { if (current) sharedReadError=message(cause); });
+    }
+    return () => { current=false; };
+  });
   let installedIndex = $derived(createInstalledIndex(installed));
   let chosenBuild = $derived(chosen ? evidence(chosen).buildId.toUpperCase() : '');
-  let visibleGroups = $derived(chosenBuild ? groups.filter(group => group.buildId === chosenBuild) : groups);
+  let visibleGroups = $derived(chosenBuild ? sharedGroups.filter(group => group.buildId === chosenBuild) : sharedGroups);
 
   /** @param {KeyboardEvent} event */
   function navigateTabs(event) {
@@ -192,6 +218,21 @@
     if (replace) {
       confirmation = {title:'Replace installed cheat?', message:`This overwrites ${cheatName} for Build ID ${buildId}.`, action};
     } else void action();
+  }
+  /** @param {import('../api/community').Revision} row */
+  function installShared(row) {
+    if (!canInstall || fileActionsBusy) return;
+    const ctx = context();
+    const name = cheatFileName(row.name,row.buildId);
+    const replace = installedIndex.has(installedTupleKey(row.buildId,name));
+    const token = community.requestToken();
+    confirmation = {title:replace ? 'Replace with community cheat?' : 'Install community cheat?',
+      message:`${replace ? 'Replace' : 'Install'} ${name} for Build ID ${row.buildId}. Community cheats can crash your game or damage save data. Back up your save before using this code.`,
+      action:()=>mutate('installed',async()=>{
+        await community.install(row,{titleId:ctx.titleId,cheatName:name,
+          destination:ctx.platform==='android' ? ctx.destinationId : ctx.settings.pcLoadDir,replace},token);
+        return `Installed ${name}.`;
+      })};
   }
   /** @param {import('../api/types.js').InstalledCheat} item */
   function removeInstalled(item) {
@@ -319,19 +360,28 @@
               <button class="md-button md-button--tonal" disabled={working} onclick={onsettings} aria-label="Connect Cheatslips to fetch online"><Icon name="key" size={20} />Connect source</button>
             {/if}
             <button class="md-button md-button--outlined" disabled={working} onclick={()=>{customBuild=chosenBuild;customContent='';actionError='';customOpen=true;}}><Icon name="add" size={20} />Custom cheat</button>
-            <button class="md-icon-button refresh-catalog" aria-label="Refresh cheat catalog" disabled={catalogLoading || working} onclick={()=>read('catalog',context())}><Icon name="refresh" /></button>
+            <button class="md-icon-button refresh-catalog" aria-label="Refresh cheat catalog" disabled={catalogLoading || working} onclick={()=>{void read('catalog',context());void refreshCommunity();}}><Icon name="refresh" /></button>
           </div>
           {#if installMode === 'direct' && !target.installed}<p class="support">Open this game in your emulator before installing cheats.</p>{/if}
           {#if catalogError}<p class="error" role="alert">{catalogError}</p>{/if}
           {#if catalogLoading || working}<div class="md-progress" role="progressbar" aria-label={working ? 'Saving changes' : 'Loading cheat catalog'}></div>{/if}
+          {#if communityEnabled && (communityError || sharedReadError)}<p class="support" role="status">{lastCommunitySync ? 'Community catalog last synced '+new Date(lastCommunitySync*1000).toLocaleString()+'.' : 'Community catalog has not synced yet.'} {communityError || sharedReadError}</p>{/if}
           {#each visibleGroups as group (group.buildId)}
             <details class="build-group" open={chosenBuild === group.buildId}>
-              <summary><span>{group.sections.length} cheat{group.sections.length === 1 ? '' : 's'}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
-              {#if group.credits}<p class="support">Credits: {group.credits}</p>{/if}
+              <summary><span>{group.sections.length + group.community.length} cheat{group.sections.length + group.community.length === 1 ? '' : 's'}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
+              {#if group.credits && !group.community.length}<p class="support">Credits: {group.credits}</p>{/if}
               {#each group.sections as section}
                 {@const present = installedIndex.has(installedTupleKey(group.buildId,cheatFileName(section.name,group.buildId)))}
-                <div class="cheat-row"><details><summary><Icon name="expand" size={20} /><span>{section.name}{section.custom ? ' · Custom' : ''}</span></summary><pre>{section.content}</pre></details>
+                <div class="cheat-row"><details><summary><Icon name="expand" size={20} /><span>{section.name}{section.custom ? ' · Custom' : ''}</span></summary>
+                  {#if group.community.length && section.credits}<small>Credits: {section.credits}</small>{/if}
+                  <pre>{section.content}</pre></details>
                   <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>install(group.buildId,section)}>{present ? 'Replace file' : 'Install'}</button></div>
+              {/each}
+              {#each group.community as row (row.revisionId)}
+                <div class="cheat-row">
+                  <details id={'community-'+row.entryId}><summary>{row.name}<small>Community submission{row.masterCode ? ' · Includes required master code' : ''}</small></summary><pre>{installText(row)}</pre></details>
+                  <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>installShared(row)}>{installedIndex.has(installedTupleKey(row.buildId,cheatFileName(row.name,row.buildId))) ? 'Replace file' : 'Install'}</button>
+                </div>
               {/each}
               {#each group.customEntries as entry (entry.entryId)}
                 <div class="file-row"><details><summary><Icon name="expand" size={20} /><span>Custom entry #{entry.entryId}</span></summary><pre>{entry.content}</pre></details><button class="md-icon-button" aria-label={`Delete custom entry ${entry.entryId}`} disabled={working} onclick={()=>removeCustom(entry.entryId)}><Icon name="delete" /></button></div>
