@@ -447,6 +447,35 @@ async fn install_verified(
     tx.commit().map_err(msg)
 }
 
+#[tauri::command]
+pub async fn community_report(
+    app: AppHandle,
+    revision_id: String,
+    category: String,
+    note: String,
+    token: String,
+) -> Result<(), String> {
+    if revision_id.len() != 36
+        || !revision_id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b'-')
+    {
+        return Err("Invalid community revision.".into());
+    }
+    let service = Service::open(&app)?;
+    let url = service.url(&format!("v1/reports/{revision_id}"))?;
+    let _: serde_json::Value = decode(
+        service
+            .client
+            .post(url)
+            .json(&serde_json::json!({ "category":category,"note":note,"token":token }))
+            .send()
+            .await,
+    )
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

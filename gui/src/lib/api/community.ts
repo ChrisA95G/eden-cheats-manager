@@ -9,6 +9,8 @@ export const status = () => invoke<{notices:string[],lastSync:number|null}>('com
 export const catalog = (titleId:string) => invoke<Revision[]>('community_catalog', {titleId});
 export const install = (shown:Revision, target:{titleId:string,cheatName:string,destination:string,replace:boolean}, token:string) =>
   invoke<void>('community_install',{shown,target,token});
+export const report = (revisionId:string, category:string, note:string, token:string) =>
+  invoke<void>('community_report', {revisionId,category,note,token});
 export function requestToken() {
   return [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2,'0')).join('');
 }

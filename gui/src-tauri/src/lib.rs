@@ -87,6 +87,7 @@ pub fn run() {
             community::community_sync,
             community::community_install,
             community::community_status,
+            community::community_report,
             feedback::feedback_enabled,
             feedback::send_feedback,
             // local cheats lookup + custom cheats

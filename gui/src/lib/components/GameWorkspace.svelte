@@ -6,6 +6,7 @@
   import { createRequestRevisions } from '../domain/request-revisions.js';
   import * as community from '../api/community';
   import { installText } from '../domain/community-format.js';
+  import CommunityReport from './CommunityReport.svelte';
   import Icon from './ui/Icon.svelte';
   import Dialog from './ui/Dialog.svelte';
 
@@ -72,6 +73,7 @@
   ]);
   let groups = $derived(groupCheatEntries(catalog?.cheats ?? []));
   let shared = $state(/** @type {import('../api/community').Revision[]} */ ([]));
+  let reporting = $state(/** @type {import('../api/community').Revision|null} */ (null));
   let sharedReadError = $state('');
   let catalogTitle = $derived(game?.baseTitleId ?? '');
   let sharedGroups = $derived.by(() => {
@@ -163,7 +165,7 @@
       activeTab = 'catalog'; optionsOpen = false; versionOpen = false; imageFailed = false;
       catalog = null; installed = []; chosen = null; fallback = null;
       catalogError = ''; installedError = ''; actionError = '';
-      working = false; inspecting = false; customOpen = false; confirmation = null;
+      reporting = null; working = false; inspecting = false; customOpen = false; confirmation = null;
       customBuild = ''; customContent = ''; catalogLoading = false; installedLoading = false;
       if (titleId && hasDestination) {
         const ctx = context();
@@ -380,6 +382,7 @@
               {#each group.community as row (row.revisionId)}
                 <div class="cheat-row">
                   <details id={'community-'+row.entryId}><summary>{row.name}<small>Community submission{row.masterCode ? ' · Includes required master code' : ''}</small></summary><pre>{installText(row)}</pre></details>
+                  <button class="md-button md-button--text" onclick={()=>reporting=row}>Report code</button>
                   <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>installShared(row)}>{installedIndex.has(installedTupleKey(row.buildId,cheatFileName(row.name,row.buildId))) ? 'Replace file' : 'Install'}</button>
                 </div>
               {/each}
@@ -419,6 +422,9 @@
     {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 {/snippet}
 
+{#if reporting}
+  <CommunityReport row={reporting} onclose={()=>reporting=null} onsent={()=>{reporting=null;onnotify({tone:'success',message:'Report sent to the maintainers.'});}} />
+{/if}
 <Dialog open={customOpen} fullScreen title="Add custom cheat" onclose={()=>customOpen=false}>
   <form id="custom-cheat-form" onsubmit={(event)=>{event.preventDefault();saveCustom();}}>
     <p class="support">Save to the catalog first, then install individual named sections.</p>
