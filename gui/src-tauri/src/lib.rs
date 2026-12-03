@@ -85,6 +85,7 @@ pub fn run() {
             community::community_ack_share,
             community::community_catalog,
             community::community_sync,
+            community::community_install,
             community::community_status,
             feedback::feedback_enabled,
             feedback::send_feedback,

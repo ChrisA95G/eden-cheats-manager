@@ -56,15 +56,37 @@ pub fn install_cheat_pc(
     build_id: String,
     content: String,
 ) -> Result<(), String> {
-    validate_cheat_target(&title_id, &cheat_name, &build_id)?;
+    write_cheat_pc(&load_dir, &title_id, &cheat_name, &build_id, &content, true)
+}
+
+pub(crate) fn write_cheat_pc(
+    load_dir: &str,
+    title_id: &str,
+    cheat_name: &str,
+    build_id: &str,
+    content: &str,
+    replace: bool,
+) -> Result<(), String> {
+    use std::io::Write;
+    validate_cheat_target(title_id, cheat_name, build_id)?;
     let file = checked_path(
-        &load_dir,
-        &[&title_id, &cheat_name, "cheats", &format!("{build_id}.txt")],
+        load_dir,
+        &[title_id, cheat_name, "cheats", &format!("{build_id}.txt")],
     )?;
     log::info!("[cheats] install_pc title={title_id} build={build_id} name={cheat_name}");
     let cheats_dir = file.parent().unwrap();
     std::fs::create_dir_all(&cheats_dir).map_err(|e| e.to_string())?;
-    std::fs::write(&file, content.as_bytes()).map_err(|e| e.to_string())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    if replace {
+        options.create(true).truncate(true);
+    } else {
+        options.create_new(true);
+    }
+    options
+        .open(&file)
+        .and_then(|mut f| f.write_all(content.as_bytes()))
+        .map_err(|e| e.to_string())?;
     log::info!("[cheats] install_pc OK: {}", file.display());
     Ok(())
 }

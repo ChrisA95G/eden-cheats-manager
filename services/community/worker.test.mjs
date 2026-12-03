@@ -4,6 +4,8 @@ import { randomBytes } from 'node:crypto';
 import { alertSeriousReports } from './reports.mjs';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { installText, normalizeCode } from '../../gui/src/lib/domain/community-format.js';
 
@@ -114,4 +116,12 @@ test('sharing, caching, install checks, moderation and private retries', async t
   const tombstones=(await send('changes?after='+feed.at(-1).seq)).body;
   assert(tombstones.every(row=>row.status==='withdrawn' && !('code' in row)));
   assert.equal((await db.prepare('SELECT count(*) AS n FROM revisions').first()).n,3);
+  if (process.argv.includes('--desktop')) {
+    const url = await worker.ready;
+    const run = await promisify(execFile)('cargo',['test','--offline','--lib','community::tests::worker_to_desktop_install','--','--ignored','--exact'], {
+      cwd:fileURLToPath(new URL('gui/src-tauri/',root)),
+      env:{...process.env,EDC_COMMUNITY_TEST_URL:url.href},
+    });
+    assert.match(run.stdout,/1 passed/);
+  }
 });

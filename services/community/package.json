@@ -6,7 +6,8 @@
   "scripts": {
     "db:local": "wrangler d1 migrations apply edc-community-beta --local",
     "dev": "wrangler dev --local --ip 127.0.0.1",
-    "test": "node --test worker.test.mjs"
+    "test": "node --test worker.test.mjs",
+    "test:desktop": "node worker.test.mjs --desktop"
   },
   "devDependencies": {
     "miniflare": "5.20261001.0-alpha",

@@ -1,3 +1,4 @@
+use crate::cheats::validate_hex_id;
 use reqwest::{redirect::Policy, Client, Response, Url};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -120,6 +121,18 @@ pub struct Revision {
     revision_id: String,
     #[serde(flatten)]
     code: Code,
+}
+
+impl Revision {
+    fn content(&self) -> String {
+        let master = self
+            .code
+            .master_code
+            .as_ref()
+            .map(|m| format!("{{Master Code}}\n{m}\n\n"))
+            .unwrap_or_default();
+        format!("{master}[{}]\n{}", self.code.name, self.code.code)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -336,4 +349,203 @@ pub fn community_status(app: AppHandle) -> Result<CatalogStatus, String> {
         .optional()
         .map_err(msg)?;
     Ok(CatalogStatus { notices, last_sync })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallTarget {
+    title_id: String,
+    cheat_name: String,
+    destination: String,
+    replace: bool,
+}
+
+#[tauri::command]
+pub async fn community_install(
+    app: AppHandle,
+    shown: Revision,
+    target: InstallTarget,
+    token: String,
+) -> Result<(), String> {
+    let mut service = Service::open(&app)?;
+    install_verified(&mut service, &shown, &target, &token, |content| {
+        #[cfg(target_os = "android")]
+        {
+            crate::android_native::install_cheat_android_native(
+                target.title_id.clone(),
+                target.cheat_name.clone(),
+                shown.code.build_id.clone(),
+                content.to_owned(),
+                target.destination.clone(),
+                target.replace,
+            )
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            if crate::settings::get_settings(app).pc_load_dir != target.destination {
+                return Err("The install folder changed. Review the destination again.".into());
+            }
+            crate::cheats::write_cheat_pc(
+                &target.destination,
+                &target.title_id,
+                &target.cheat_name,
+                &shown.code.build_id,
+                content,
+                target.replace,
+            )
+        }
+    })
+    .await
+}
+
+async fn install_verified(
+    service: &mut Service,
+    shown: &Revision,
+    target: &InstallTarget,
+    token: &str,
+    write: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    validate_hex_id(&shown.code.title_id)?;
+    crate::cheats::validate_cheat_target(
+        &target.title_id,
+        &target.cheat_name,
+        &shown.code.build_id,
+    )?;
+    let url = service.url(&format!("v1/install/{}", shown.revision_id))?;
+    let available: Revision = decode(
+        service
+            .client
+            .post(url)
+            .json(&serde_json::json!({"token":token}))
+            .send()
+            .await,
+    )
+    .await?;
+    if &available != shown {
+        return Err("This cheat changed. Refresh the catalog and review it again.".into());
+    }
+    let content = available.content();
+    let tx = service
+        .db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(msg)?;
+    // A sync may have recorded a withdrawal or correction during the online check.
+    let cached: Option<String> = tx
+        .query_row(
+            "SELECT data FROM catalog WHERE revision=?",
+            [&shown.revision_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(msg)?;
+    if cached.as_deref() != Some(&serde_json::to_string(shown).map_err(msg)?) {
+        return Err("Refresh the catalog and review the current revision.".into());
+    }
+    tx.execute("INSERT OR REPLACE INTO installs(revision,destination,title,build,name,digest,entry) VALUES (?,?,?,?,?,?,?)",
+        params![shown.revision_id,target.destination,target.title_id,shown.code.build_id,target.cheat_name,hash(content.as_bytes()),shown.entry_id]).map_err(msg)?;
+    write(&content)?;
+    tx.commit().map_err(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // npm run test:desktop in services/community starts an isolated Worker and D1.
+    #[test]
+    #[ignore = "requires the local community Worker test fixture"]
+    fn worker_to_desktop_install() {
+        let base = Url::parse(&std::env::var("EDC_COMMUNITY_TEST_URL").unwrap()).unwrap();
+        assert!(matches!(
+            base.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]")
+        ));
+        let mut service = Service {
+            base,
+            client: Client::new(),
+            db: Connection::open_in_memory().unwrap(),
+        };
+        service.db.execute_batch(SCHEMA).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let code = Code {
+            title_id: "0100000000000042".into(),
+            build_id: "B000000000000042".into(),
+            name: "Local round trip".into(),
+            code: "04000000 00000000 00000001".into(),
+            master_code: Some("04000000 00000004 00000002".into()),
+        };
+        tauri::async_runtime::block_on(async {
+            let created = publish(&mut service, code.clone(), true, "1".into())
+                .await
+                .unwrap();
+            assert!(created.receipt.is_some());
+            let mut renamed = code.clone();
+            renamed.name = "Same code".into();
+            let duplicate = publish(&mut service, renamed, true, "1".into())
+                .await
+                .unwrap();
+            assert_eq!(duplicate.entry_id, created.entry_id);
+            assert!(duplicate.receipt.is_none());
+            sync(&mut service).await.unwrap();
+            let cached: String = service
+                .db
+                .query_row(
+                    "SELECT data FROM catalog WHERE revision=?",
+                    [&created.revision_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let revision: Revision = serde_json::from_str(&cached).unwrap();
+            let target = InstallTarget {
+                title_id: code.title_id.clone(),
+                cheat_name: code.name.clone(),
+                destination: dir.path().to_str().unwrap().into(),
+                replace: false,
+            };
+            let token = "42".repeat(32);
+            install_verified(&mut service, &revision, &target, &token, |text| {
+                crate::cheats::write_cheat_pc(
+                    &target.destination,
+                    &target.title_id,
+                    &target.cheat_name,
+                    &code.build_id,
+                    text,
+                    false,
+                )
+            })
+            .await
+            .unwrap();
+            let file = dir
+                .path()
+                .join(&target.title_id)
+                .join(&target.cheat_name)
+                .join("cheats")
+                .join(format!("{}.txt", code.build_id));
+            let bytes = std::fs::read(&file).unwrap();
+            assert_eq!(bytes,b"{Master Code}\n04000000 00000004 00000002\n\n[Local round trip]\n04000000 00000000 00000001");
+            let digest: String = service
+                .db
+                .query_row(
+                    "SELECT digest FROM installs WHERE revision=?",
+                    [&created.revision_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(digest, hash(&bytes));
+            let failure = install_verified(&mut service, &revision, &target, &token, |_| {
+                Err("Write failed".into())
+            })
+            .await;
+            assert_eq!(failure.unwrap_err(), "Write failed");
+            service.base = Url::parse("http://127.0.0.1:0/").unwrap();
+            assert!(
+                install_verified(&mut service, &revision, &target, &token, |_| panic!(
+                    "offline write"
+                ))
+                .await
+                .is_err()
+            );
+            assert_eq!(std::fs::read(file).unwrap(), bytes);
+        });
+    }
 }
