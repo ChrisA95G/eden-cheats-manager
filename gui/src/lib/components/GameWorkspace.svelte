@@ -10,6 +10,7 @@
   import { installText } from '../domain/community-format.js';
   import CommunityReport from './CommunityReport.svelte';
   import CommunityShare from './CommunityShare.svelte';
+  import CommunityVotes from './CommunityVotes.svelte';
   import { tick } from 'svelte';
   import Icon from './ui/Icon.svelte';
   import Dialog from './ui/Dialog.svelte';
@@ -91,6 +92,10 @@
   let reporting = $state(/** @type {import('../api/community').Revision|null} */ (null));
   let shareForm = $state(/** @type {{section:import('../domain/cheats.js').CheatSection,buildId:string}|null} */ (null));
   let sharedReadError = $state('');
+  let ratings = $state(/** @type {Record<string, import('../api/community').Rating>} */ ({}));
+  let ratingsTitle = $state('');
+  let ratingsError = $state('');
+  let ratingsVersion = $state(0);
   let catalogTitle = $derived(game?.baseTitleId ?? '');
   let sharedGroups = $derived.by(() => {
     const merged = new Map(groups.map(group => [group.buildId, {...group, community: /** @type {import('../api/community').Revision[]} */ ([]) }]));
@@ -112,6 +117,32 @@
     }
     return () => { current=false; };
   });
+  $effect(() => {
+    const title = catalogTitle;
+    const generation = ratingsVersion;
+    const sync = communityVersion;
+    if (!communityEnabled || !title || !hasInstalledVotes) return;
+    let current = true;
+    community.ratings(title).then(rows => {
+      if (!current) return;
+      ratings = Object.fromEntries(rows.map(row => [row.fingerprint, row]));
+      ratingsTitle = title;
+      ratingsError = '';
+    }).catch(cause => {
+      if (!current) return;
+      ratings = {};
+      ratingsTitle = title;
+      ratingsError = message(cause);
+    });
+    return () => { current = false; };
+  });
+
+  /** @param {string} title @param {import('../api/community').Rating} [result] */
+  function refreshRatings(title, result) {
+    if (catalogTitle !== title) return;
+    if (result) ratings[result.fingerprint] = result;
+    ratingsVersion++;
+  }
   /** @param {string} entryId */
   async function viewShared(entryId) {
     shareForm=null; await refreshCommunity();
@@ -136,6 +167,10 @@
     ? `${choices.get(latestBuild)?.label} · Build ${latestBuild}`
     : 'No build detected. Showing all builds.');
   let visibleGroups = $derived(chosenBuild ? sharedGroups.filter(group => group.buildId === chosenBuild) : sharedGroups);
+
+  let hasInstalledVotes = $derived(installed.some(file => file.sections?.length));
+  let ratingsReady = $derived(communityEnabled && ratingsTitle === catalogTitle && !ratingsError);
+  let showInstalledVotes = $derived(ratingsReady && !installedError);
 
   /** @param {KeyboardEvent} event */
   function navigateTabs(event) {
@@ -246,6 +281,7 @@
       if (communityEnabled && !section.custom && section.fingerprint) {
         await community.installProvided(ctx.expectedBaseTitleId, section.entryId, section.sectionIndex, section.fingerprint,
           {titleId:ctx.titleId, cheatName, destination:ctx.platform==='android' ? ctx.destinationId : ctx.settings.pcLoadDir, replace});
+        refreshRatings(ctx.expectedBaseTitleId);
       } else {
         await backend.installCheat(ctx.platform, ctx.settings, file, ctx.destinationId, replace);
       }
@@ -267,6 +303,7 @@
       action:()=>mutate('installed',async()=>{
         await community.install(row,{titleId:ctx.titleId,cheatName:name,
           destination:ctx.platform==='android' ? ctx.destinationId : ctx.settings.pcLoadDir,replace});
+        refreshRatings(row.titleId);
         return `Installed ${name}.`;
       })};
   }
@@ -402,8 +439,25 @@
           <p class="support">{installMode === 'custom' ? `In your emulator, import this game’s folder from ${installFolderLabel}/${target.titleId}.` : 'Enable installed cheats in your emulator.'}</p>
           {#if installedError}<p class="error" role="alert">{installedError}</p>{/if}
           {#if installedLoading}<div class="md-progress" role="progressbar" aria-label="Loading installed cheats"></div>{/if}
-          {#each installed as item (installedTupleKey(item.buildId,item.cheatName))}
-            <div class="file-row"><div>{item.cheatName}<small>{item.buildId}</small></div><button class="md-icon-button" aria-label={`Remove ${item.cheatName}`} disabled={fileActionsBusy} onclick={()=>removeInstalled(item)}><Icon name="delete" /></button></div>
+          {#if hasInstalledVotes && communityEnabled}
+            {@render ratingsStatus()}
+            {#if showInstalledVotes}<p class="votes-heading" id={`${id}-votes-heading`}>Does this cheat work?</p>{/if}
+          {/if}
+          {#each installed as file (installedTupleKey(file.buildId,file.cheatName))}
+            {@const codes = file.sections ?? []}
+            {@const source = {cheatName:file.cheatName, buildId:file.buildId, titleId:target.titleId, destination:platform === 'android' ? destinationId : settings.pcLoadDir}}
+            <div class="installed-file">
+              <div class="file-row">
+                <div>{file.cheatName}<small>{file.buildId}</small></div>
+                <button class="md-icon-button" aria-label={`Remove ${file.cheatName}`} disabled={fileActionsBusy} onclick={()=>removeInstalled(file)}><Icon name="delete" /></button>
+                {#if showInstalledVotes && codes.length === 1}{@render voteControls(codes[0].fingerprint, source)}{/if}
+              </div>
+              {#if communityEnabled && codes.length > 1}
+                {#each codes as code}
+                  <div class="installed-code"><span>{code.name}</span>{#if showInstalledVotes}{@render voteControls(code.fingerprint, source)}{/if}</div>
+                {/each}
+              {/if}
+            </div>
           {:else}{#if !installedLoading && !installedError}<p class="support">No cheat files installed for this title.</p>{/if}{/each}
         </div>
 
@@ -469,6 +523,18 @@
     </div>
   {:else}<div class="empty"><span class="empty-art"><Icon name="game" size={48} /></span><h1>Choose a game</h1><p>Browse its versions and manage cheats in one place.</p></div>{/if}
 </section>
+
+{#snippet ratingsStatus()}
+  {#if ratingsTitle === catalogTitle && ratingsError}<p class="support" role="status">Vote counts unavailable. {ratingsError}</p>{/if}
+{/snippet}
+
+{#snippet voteControls(/** @type {string} */ fingerprint, /** @type {import('../api/community').InstalledFile} */ installedFile)}
+  <div class="vote-row"><CommunityVotes labelId={`${id}-votes-heading`} titleId={catalogTitle}
+    rating={ratings[fingerprint] ?? {fingerprint, up:0, down:0, choice:null, canVote:false}} {installedFile} onrefresh={(title, result) => {
+      if (!result && catalogTitle === title) void read('installed', context());
+      refreshRatings(title, result);
+    }} /></div>
+{/snippet}
 
 <Dialog open={versionOpen} title="Game version" onclose={()=>versionOpen=false}>
   <fieldset class="version-choices">
@@ -572,6 +638,13 @@
   .game-options { position:absolute; z-index:3; right:0; top:100%; display:grid; gap:4px; width:min(320px,calc(100vw - 32px)); max-height:calc(100vh - 160px); max-height:calc(100dvh - 160px); overflow:auto; padding:12px; border-radius:12px; background:var(--md-sys-color-surface-container-high); box-shadow:var(--md-sys-elevation-level-3); }
   .game-options > button { justify-content:flex-start; border-radius:4px; color:var(--md-sys-color-on-surface); white-space:normal; text-align:start; }
   .file-row, .cheat-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 0; border-bottom:1px solid var(--md-sys-color-outline-variant); } .file-row > div,.file-row > details,.cheat-row > details { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .vote-row { margin-inline-start:auto; }
+  .installed-file { border-bottom:1px solid var(--md-sys-color-outline-variant); }
+  .installed-file:last-child, .installed-file .file-row { border-bottom:0; }
+  .installed-file .file-row > .vote-row { flex:none; }
+  .installed-code { display:flex; align-items:center; gap:8px; padding-inline-start:16px; }
+  .installed-code > span { min-width:0; overflow-wrap:anywhere; }
+  .votes-heading { margin:12px 0 0; text-align:end; font:var(--md-sys-typescale-label-medium); color:var(--md-sys-color-on-surface-variant); }
   .build-group { margin-top:12px; padding:0 16px; border-radius:var(--md-sys-shape-corner-medium); background:var(--md-sys-color-surface-container-low); }
   .build-group[open] { padding-bottom:8px; }
   .build-group h3 { margin:12px 0 0; font:var(--md-sys-typescale-title-small); }
