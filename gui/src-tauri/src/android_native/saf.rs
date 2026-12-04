@@ -103,6 +103,7 @@ pub fn install_cheat_android_native(
 pub fn list_installed_cheats_android_native(
     title_id: String,
     destination_id: String,
+    base_title_id: Option<String>,
 ) -> Result<Vec<InstalledCheat>, String> {
     crate::cheats::validate_hex_id(&title_id)?;
     log::debug!("[cheats::native] list title={title_id}");
@@ -123,9 +124,21 @@ pub fn list_installed_cheats_android_native(
                     {
                         continue;
                     }
+                    let sections = base_title_id
+                        .as_deref()
+                        .and_then(|title| {
+                            let path = format!("{cheats_path}/{}", file.name);
+                            super::jni::open_installed_cheat(&path, &destination_id)
+                                .ok()
+                                .map(|file| {
+                                    crate::cheats::installed_sections(file, title, &build_id)
+                                })
+                        })
+                        .unwrap_or_default();
                     result.push(InstalledCheat {
                         cheat_name: cheat.name.clone(),
                         build_id,
+                        sections,
                     });
                 }
             }
@@ -136,7 +149,7 @@ pub fn list_installed_cheats_android_native(
 
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (title_id, destination_id);
+        let _ = (title_id, destination_id, base_title_id);
         Err("Native cheat listing is only available on Android.".into())
     }
 }

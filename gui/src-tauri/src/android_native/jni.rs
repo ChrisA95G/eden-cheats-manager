@@ -29,6 +29,10 @@ fn probe_jni_methods(env: &mut ::jni::JNIEnv, cls: &::jni::objects::JClass) {
             "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
         ),
         (
+            "openInstalledCheatReadFd",
+            "(Ljava/lang/String;Ljava/lang/String;)I",
+        ),
+        (
             "safWriteTextFile",
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;",
         ),
@@ -263,6 +267,26 @@ pub(super) fn parse_saf_response(response: String) -> Result<String, String> {
     } else {
         Ok(response)
     }
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn open_installed_cheat(
+    relative_path: &str,
+    destination_id: &str,
+) -> Result<std::fs::File, String> {
+    let fd = with_main_class(|env, cls| {
+        let path = env.new_string(relative_path).map_err(|e| e.to_string())?;
+        let destination = env.new_string(destination_id).map_err(|e| e.to_string())?;
+        env.call_static_method(
+            cls,
+            "openInstalledCheatReadFd",
+            "(Ljava/lang/String;Ljava/lang/String;)I",
+            &[(&path).into(), (&destination).into()],
+        )
+        .and_then(|value| value.i())
+        .map_err(|e| e.to_string())
+    })?;
+    super::package_discovery::file_from_jni_result(fd, relative_path)
 }
 
 #[cfg(target_os = "android")]

@@ -173,7 +173,7 @@
         if (requests.isCurrent(token)) catalog = result;
       } else {
         const result = ctx.folderPresent
-          ? await backend.listInstalledCheats(ctx.platform, ctx.settings, ctx.titleId, ctx.destinationId) : [];
+          ? await backend.listInstalledCheats(ctx.platform, ctx.settings, ctx.titleId, ctx.destinationId, ctx.expectedBaseTitleId) : [];
         if (requests.isCurrent(token)) installed = result;
       }
     } catch (error) {
@@ -272,7 +272,7 @@
     const ctx = context();
     confirmation = {title:'Remove installed cheat?', message:`Remove ${item.cheatName} (${item.buildId}) from ${ctx.platform === 'android' ? ctx.folderLabel : 'Eden'}? Its catalog entry will remain.`,
       action: () => mutate('installed', async () => {
-        await backend.deleteInstalledCheat(ctx.platform, ctx.settings, {titleId:ctx.titleId,...item}, ctx.destinationId);
+        await backend.deleteInstalledCheat(ctx.platform, ctx.settings, {titleId:ctx.titleId, cheatName:item.cheatName, buildId:item.buildId}, ctx.destinationId);
         return 'Installed cheat removed.';
       })};
   }

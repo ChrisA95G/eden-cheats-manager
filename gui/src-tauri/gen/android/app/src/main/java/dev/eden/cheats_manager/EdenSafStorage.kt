@@ -376,6 +376,18 @@ internal class EdenSafStorage(private val activity: MainActivity) {
         }
     }
 
+    fun openCheatReadFd(relativePath: String, destinationId: String): Int {
+        return try {
+            val file = resolveDocument(loadRootUri(destinationId), pathSegments(relativePath))
+                ?: return PackageDocumentStorage.FD_ERROR_UNAVAILABLE
+            if (file.directory) return PackageDocumentStorage.FD_ERROR_OPEN
+            contentResolver.openFileDescriptor(file.uri, "r")?.use { it.detachFd() }
+                ?: PackageDocumentStorage.FD_ERROR_OPEN
+        } catch (_: Exception) {
+            PackageDocumentStorage.FD_ERROR_OPEN
+        }
+    }
+
     fun writeTextFile(relativePath: String, content: String, destinationId: String, replace: Boolean): String =
         mutateDestination(destinationId) { root ->
             val segments = pathSegments(relativePath)

@@ -54,6 +54,11 @@ class MainActivity : TauriActivity() {
         }
 
         @JvmStatic
+        fun openInstalledCheatReadFd(relativePath: String, destinationId: String): Int =
+            instance?.get()?.edenSafStorage?.openCheatReadFd(relativePath, destinationId)
+                ?: PackageDocumentStorage.FD_ERROR_UNAVAILABLE
+
+        @JvmStatic
         fun safWriteTextFile(relativePath: String, content: String, destinationId: String, replace: Boolean): String {
             val activity = instance?.get()
                 ?: return "ERROR: Main activity unavailable"

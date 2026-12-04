@@ -253,17 +253,18 @@ export async function searchCheats(titleId, baseTitleId) {
  * @param {AppSettings} settings
  * @param {string} titleId
  * @param {string} destinationId
+ * @param {string} [baseTitleId]
  * @returns {Promise<InstalledCheat[]>}
  */
-export async function listInstalledCheats(platform, settings, titleId, destinationId) {
+export async function listInstalledCheats(platform, settings, titleId, destinationId, baseTitleId) {
   const command = platformCommand(
     platform,
     'list_installed_cheats_android_native',
     'list_installed_cheats_pc',
   );
   const args = platform === 'android'
-    ? { titleId, destinationId }
-    : { loadDir: settings.pcLoadDir, titleId };
+    ? { titleId, destinationId, baseTitleId }
+    : { loadDir: settings.pcLoadDir, titleId, baseTitleId };
   return /** @type {InstalledCheat[]} */ (await invoke(command, args));
 }
 

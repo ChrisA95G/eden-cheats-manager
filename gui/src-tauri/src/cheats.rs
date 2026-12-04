@@ -1,3 +1,4 @@
+use crate::cheat_identity::InstalledSection;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -6,6 +7,26 @@ use std::path::PathBuf;
 pub struct InstalledCheat {
     pub cheat_name: String,
     pub build_id: String,
+    pub sections: Vec<InstalledSection>,
+}
+
+pub(crate) fn installed_sections(
+    file: std::fs::File,
+    base_title: &str,
+    build: &str,
+) -> Vec<InstalledSection> {
+    use std::io::Read;
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    let mut content = String::new();
+    if file
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_string(&mut content)
+        .is_err()
+        || content.len() > MAX_BYTES
+    {
+        return Vec::new();
+    }
+    crate::cheat_identity::installed_sections(base_title, build, &content)
 }
 
 pub(crate) fn validate_hex_id(value: &str) -> Result<(), String> {
@@ -95,6 +116,7 @@ pub(crate) fn write_cheat_pc(
 pub fn list_installed_cheats_pc(
     load_dir: String,
     title_id: String,
+    base_title_id: Option<String>,
 ) -> Result<Vec<InstalledCheat>, String> {
     validate_hex_id(&title_id)?;
     log::debug!("[cheats] list_installed_pc title={title_id} load_dir={load_dir}");
@@ -120,11 +142,22 @@ pub fn list_installed_cheats_pc(
                     if validate_cheat_target(&title_id, &cheat_name, &build_id).is_err() {
                         continue;
                     }
-                    checked_path(&load_dir, &[&title_id, &cheat_name, "cheats", &fname])?;
+                    let path =
+                        checked_path(&load_dir, &[&title_id, &cheat_name, "cheats", &fname])?;
+                    let sections = base_title_id
+                        .as_deref()
+                        .filter(|_| path.is_file())
+                        .and_then(|title| {
+                            std::fs::File::open(&path)
+                                .ok()
+                                .map(|file| installed_sections(file, title, &build_id))
+                        })
+                        .unwrap_or_default();
                     log::debug!("[cheats] found pc installed: {cheat_name}/{build_id}");
                     result.push(InstalledCheat {
                         cheat_name: cheat_name.clone(),
                         build_id,
+                        sections,
                     });
                 }
             }
@@ -223,9 +256,40 @@ mod tests {
         ] {
             assert!(validate_cheat_target(id, "Valid", BUILD).is_err());
             assert!(validate_cheat_target(TITLE, "Valid", id).is_err());
-            assert!(list_installed_cheats_pc(fixture.root(), id.into()).is_err());
+            assert!(list_installed_cheats_pc(fixture.root(), id.into(), None).is_err());
         }
         assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn installed_votes_follow_the_sections_on_disk_and_the_base_title() {
+        let fixture = Fixture::new();
+        let folder_title = "01007300020FA800";
+        let write = |content| {
+            write_cheat_pc(&fixture.root(), folder_title, "Pack", BUILD, content, true).unwrap()
+        };
+        let read = || {
+            list_installed_cheats_pc(fixture.root(), folder_title.into(), Some(TITLE.into()))
+                .unwrap()
+                .remove(0)
+        };
+        write("\u{feff}{Master}\nAAAAAAAA\n[Money]\n00000001\n[Credit]\n[Health]\n00000002");
+        let file = read();
+        assert_eq!(file.sections.len(), 2);
+        assert_eq!(file.sections[0].name, "Money");
+        assert_eq!(
+            file.sections[1].fingerprint,
+            crate::cheat_identity::fingerprint(TITLE, BUILD, Some("AAAAAAAA"), "00000002")
+        );
+        write("[Money]\n00000003");
+        let updated = read();
+        assert_eq!(updated.sections.len(), 1);
+        assert_ne!(
+            file.sections[0].fingerprint,
+            updated.sections[0].fingerprint
+        );
+        write("[Credit only]");
+        assert!(read().sections.is_empty());
     }
 
     #[test]
@@ -245,7 +309,7 @@ mod tests {
         write("replacement").unwrap();
         let dir = fixture.0.join(TITLE).join(name).join("cheats");
         std::fs::write(dir.join("notes.txt"), "keep").unwrap();
-        let files = list_installed_cheats_pc(fixture.root(), TITLE.into()).unwrap();
+        let files = list_installed_cheats_pc(fixture.root(), TITLE.into(), None).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].build_id, BUILD);
         assert_eq!(
@@ -280,7 +344,7 @@ mod tests {
             "test".into()
         )
         .is_err());
-        assert!(list_installed_cheats_pc(fixture.root(), TITLE.into()).is_err());
+        assert!(list_installed_cheats_pc(fixture.root(), TITLE.into(), None).is_err());
         assert!(
             delete_cheat_pc(fixture.root(), TITLE.into(), "Name".into(), BUILD.into()).is_err()
         );

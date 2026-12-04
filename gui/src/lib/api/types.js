@@ -208,6 +208,7 @@
  * @typedef {Object} InstalledCheat
  * @property {string} cheatName
  * @property {string} buildId
+ * @property {{name:string, fingerprint:string}[]} [sections]
  */
 
 /**
