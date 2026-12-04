@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import * as backend from '../api/backend.js';
   import { cheatFileName, cheatSortOptions, cheatSortOrder, createInstalledIndex, groupCheatEntries,
-    installedTupleKey, sectionActionKey, sortBuildCheats } from '../domain/cheats.js';
+    installedTupleKey, parseCheatSections, sectionActionKey, sortBuildCheats } from '../domain/cheats.js';
   import { candidateKey, fallbackCandidate, gameCheatTarget, libraryCandidatesForGame, reconcileCandidate } from '../domain/library.js';
   import { createRequestRevisions } from '../domain/request-revisions.js';
   import * as community from '../api/community';
@@ -74,7 +74,11 @@
   let fallback = $state(/** @type {PackageCandidate|null} */ (null));
   let customOpen = $state(false);
   let customBuild = $state('');
-  let customContent = $state('');
+  let customName = $state('');
+  let customCode = $state('');
+  let customFile = $derived(installText({ name: customName.trim(), code: customCode.trim(), masterCode: null }));
+  let customSections = $derived(customName.trim() ? parseCheatSections(customFile) : []);
+  let canSaveCustom = $derived(Boolean(customBuild.trim() && customName.trim() && customCode.trim()));
   let confirmation = $state(/** @type {{title:string, message:string, action:()=>Promise<void>}|null} */ (null));
   let catalogHeading = $state(/** @type {HTMLElement|null} */ (null));
   let installedHeading = $state(/** @type {HTMLElement|null} */ (null));
@@ -194,7 +198,7 @@
       catalog = null; installed = []; chosen = null; fallback = null;
       catalogError = ''; installedError = ''; actionError = '';
       reporting = null; shareForm = null; working = false; inspecting = false; customOpen = false; confirmation = null;
-      customBuild = ''; customContent = ''; catalogLoading = false; installedLoading = false;
+      catalogLoading = false; installedLoading = false;
       if (titleId && hasDestination) {
         const ctx = context();
         void read('catalog', ctx); void read('installed', ctx);
@@ -291,13 +295,33 @@
     confirmation = {title:'Delete custom entry?', message:'Delete this custom catalog entry and all sections within it. Installed files will remain.',
       action:()=>mutate('catalog', async()=>{await backend.deleteCustomCheat(entryId); return 'Custom entry deleted.';})};
   }
+  function openCustom() {
+    customBuild = chosenBuild; customName = ''; customCode = '';
+    actionError = ''; customOpen = true;
+  }
+  /** @param {string} value */
+  function setCustomName(value) {
+    customName = value.replace(/[\[\]]/g, '');
+  }
+  /** @param {ClipboardEvent & {currentTarget: HTMLTextAreaElement}} event */
+  function pasteCustomCode(event) {
+    const field = event.currentTarget;
+    if (field.selectionEnd - field.selectionStart !== field.value.length) return;
+    const text = event.clipboardData?.getData('text/plain').trimStart() ?? '';
+    const header = /^\[([^\r\n]+)\][ \t]*(?:\r\n?|\n|$)/.exec(text);
+    if (!header) return;
+    event.preventDefault();
+    if (!customName.trim()) setCustomName(header[1]);
+    customCode = text.slice(header[0].length).replace(/\r\n?/g, '\n');
+  }
   function saveCustom() {
+    if (!canSaveCustom || working) return;
     const ctx = context();
-    const buildId = customBuild.trim(); const content = customContent.trim();
-    if (!buildId || !content) { actionError = 'Enter a Build ID and cheat content.'; return; }
+    const buildId = customBuild.trim();
+    const content = customFile;
     void mutate('catalog', async()=>{
       await backend.saveCustomCheat(ctx.titleId, buildId, content);
-      return 'Custom entry saved. Install its sections separately.';
+      return 'Custom cheat saved.';
     });
   }
   async function inspect() {
@@ -389,7 +413,7 @@
             {:else}
               <button class="md-button md-button--tonal" disabled={working} onclick={onsettings} aria-label="Connect Cheatslips to fetch online"><Icon name="key" size={20} />Connect source</button>
             {/if}
-            <button class="md-button md-button--outlined" disabled={working} onclick={()=>{customBuild=chosenBuild;customContent='';actionError='';customOpen=true;}}><Icon name="add" size={20} />Custom cheat</button>
+            <button class="md-button md-button--outlined" disabled={working} onclick={openCustom}><Icon name="add" size={20} />Custom cheat</button>
             <div class="catalog-tools">
               <label class="md-button md-button--text catalog-sort">Sort <Icon name="expand" size={18} />
                 <select aria-label="Sort cheats" value={sortOrder} onchange={event => setSortOrder(event.currentTarget.value)}>
@@ -479,12 +503,17 @@
 {/if}
 <Dialog open={customOpen} fullScreen title="Add custom cheat" onclose={()=>customOpen=false}>
   <form id="custom-cheat-form" onsubmit={(event)=>{event.preventDefault();saveCustom();}}>
-    <p class="support">Save to the catalog first, then install individual named sections.</p>
     <label class="md-field">Build ID<input bind:value={customBuild} required disabled={working} /></label>
-    <label class="md-field">Cheat content<textarea bind:value={customContent} required disabled={working} placeholder={'[Cheat name]\n04000000 00000000'}></textarea></label>
+    <label class="md-field">Cheat name<input bind:value={() => customName, setCustomName} required disabled={working} /></label>
+    <label class="md-field">Cheat code<textarea bind:value={customCode} onpaste={pasteCustomCode} required disabled={working}></textarea></label>
+    {#if customSections.length}
+      <details open><summary>{customSections.length === 1 ? 'Preview cheat file' : 'Preview cheat files'}</summary>
+        {#each customSections as section}<pre>{section.content}</pre>{/each}
+      </details>
+    {/if}
     {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
   </form>
-  {#snippet actions()}<button class="md-button md-button--text" onclick={()=>customOpen=false}>Cancel</button><button class="md-button md-button--filled" type="submit" form="custom-cheat-form" disabled={working}>Save entry</button>{/snippet}
+  {#snippet actions()}<button class="md-button md-button--text" onclick={()=>customOpen=false}>Cancel</button><button class="md-button md-button--filled" type="submit" form="custom-cheat-form" disabled={working || !canSaveCustom}>Save cheat</button>{/snippet}
 </Dialog>
 <Dialog open={confirmation !== null} title={confirmation?.title ?? 'Confirm'} onclose={()=>confirmation=null}>
   <p>{confirmation?.message}</p>
