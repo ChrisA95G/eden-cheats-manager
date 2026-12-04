@@ -169,7 +169,7 @@
     else { installedLoading = true; installedError = ''; }
     try {
       if (resource === 'catalog') {
-        const result = await backend.searchCheats(ctx.titleId);
+        const result = await backend.searchCheats(ctx.titleId, ctx.expectedBaseTitleId);
         if (requests.isCurrent(token)) catalog = result;
       } else {
         const result = ctx.folderPresent

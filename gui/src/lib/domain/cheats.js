@@ -56,6 +56,7 @@ export function cheatFileName(sectionName, buildId) {
  * @property {number} entryId
  * @property {number} sectionIndex
  * @property {boolean} custom
+ * @property {string|null} [fingerprint]
  * @property {string} credits
  */
 
@@ -92,7 +93,8 @@ export function groupCheatEntries(entries) {
       group.customEntries.push({ entryId: entry.id, content: entry.content });
     }
 
-    parseCheatSections(entry.content).forEach((section, sectionIndex) => {
+    const sections = entry.sections ?? parseCheatSections(entry.content);
+    sections.forEach((section, sectionIndex) => {
       group.sections.push({
         ...section,
         entryId: entry.id,

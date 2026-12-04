@@ -218,6 +218,7 @@
  * @property {string} credits
  * @property {string} description
  * @property {boolean} custom
+ * @property {{name:string, content:string, fingerprint:string|null}[]} [sections]
  */
 
 /**

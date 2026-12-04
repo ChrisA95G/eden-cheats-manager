@@ -243,9 +243,9 @@ export async function revealAppLog(platform) {
   return true;
 }
 
-/** @param {string} titleId @returns {Promise<GameInfo>} */
-export async function searchCheats(titleId) {
-  return /** @type {GameInfo} */ (await invoke('search_cheats', { titleId }));
+/** @param {string} titleId @param {string} [baseTitleId] @returns {Promise<GameInfo>} */
+export async function searchCheats(titleId, baseTitleId) {
+  return /** @type {GameInfo} */ (await invoke('search_cheats', { titleId, baseTitleId }));
 }
 
 /**

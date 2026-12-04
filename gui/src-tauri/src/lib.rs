@@ -1,4 +1,5 @@
 mod android_native;
+mod cheat_identity;
 mod cheats;
 mod cheatslips;
 mod community;
