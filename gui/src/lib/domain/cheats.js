@@ -109,8 +109,8 @@ export function groupCheatEntries(entries) {
 }
 
 export const cheatSortOptions = /** @type {const} */ ([
-  { value: 'custom', label: 'Custom first' },
-  { value: 'community', label: 'Community first' },
+  { value: 'custom', label: 'Added cheats first' },
+  { value: 'community', label: 'Community cheats first' },
   { value: 'name', label: 'Name (A–Z)' },
 ]);
 

@@ -165,7 +165,7 @@
   let { choices, latestBuild, chosenBuild } = $derived(gameVersionSelection(candidates, versionPreference));
   let latestDescription = $derived(latestBuild
     ? `${choices.get(latestBuild)?.label} · Build ${latestBuild}`
-    : 'No build detected. Showing all builds.');
+    : 'No game version found. Showing all versions.');
   let visibleGroups = $derived(chosenBuild ? sharedGroups.filter(group => group.buildId === chosenBuild) : sharedGroups);
 
   let hasVotes = $derived(visibleGroups.some(group => group.community.length || group.sections.some(row => row.fingerprint)));
@@ -361,7 +361,7 @@
     const content = customFile;
     void mutate('catalog', async()=>{
       await backend.saveCustomCheat(ctx.titleId, buildId, content);
-      return 'Custom cheat saved.';
+      return 'Cheat saved.';
     });
   }
   async function inspect() {
@@ -414,7 +414,7 @@
           <button class="version-picker" aria-haspopup="dialog" aria-labelledby={`${id}-version-label ${id}-version-value`}
             disabled={working} aria-describedby={`${id}-version-help`} onclick={()=>versionOpen=true}>
             <span class="version-label" id={`${id}-version-label`}>Game version</span>
-            <span id={`${id}-version-value`}>{versionPreference === null ? 'Latest detected version' : choices.get(chosenBuild)?.label ?? 'All builds'}</span><Icon name="expand" />
+            <span id={`${id}-version-value`}>{versionPreference === null ? 'Newest game version' : choices.get(chosenBuild)?.label ?? 'All versions'}</span><Icon name="expand" />
           </button>
           <div id={`${id}-version-help`} class="version-help">
             {#if versionPreference === null}
@@ -466,11 +466,11 @@
           <h2 class="md-sr-only" tabindex="-1" bind:this={catalogHeading}>Available cheats</h2>
           <div class="actions catalog-actions">
             {#if settings.apiToken}
-              <button class="md-button md-button--tonal" disabled={working} onclick={fetchOnline}><Icon name="download" size={20} />Fetch online</button>
+              <button class="md-button md-button--tonal" disabled={working} onclick={fetchOnline}><Icon name="download" size={20} />Get Cheatslips cheats</button>
             {:else}
-              <button class="md-button md-button--tonal" disabled={working} onclick={onsettings} aria-label="Connect Cheatslips to fetch online"><Icon name="key" size={20} />Connect source</button>
+              <button class="md-button md-button--tonal" disabled={working} onclick={onsettings}><Icon name="key" size={20} />Connect Cheatslips</button>
             {/if}
-            <button class="md-button md-button--outlined" disabled={working} onclick={openCustom}><Icon name="add" size={20} />Custom cheat</button>
+            <button class="md-button md-button--outlined" disabled={working} onclick={openCustom}><Icon name="add" size={20} />Add cheat</button>
             <div class="catalog-tools">
               <label class="md-button md-button--text catalog-sort">Sort <Icon name="expand" size={18} />
                 <select aria-label="Sort cheats" value={sortOrder} onchange={event => setSortOrder(event.currentTarget.value)}>
@@ -493,19 +493,19 @@
             {@const firstCount = sortOrder === 'custom' ? customCount : sortOrder === 'community' ? group.community.length : 0}
             {@const mixedSources = customCount > 0 || group.community.length > 0}
             <details class="build-group" open={chosenBuild === group.buildId}>
-              <summary><span>{cheats.length} cheat{cheats.length === 1 ? '' : 's'}{customCount ? ` · ${customCount} custom` : ''}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
+              <summary><span>{cheats.length} cheat{cheats.length === 1 ? '' : 's'}{customCount ? ` · ${customCount} added by you` : ''}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
               {#if group.credits && !mixedSources}<p class="support">Credits: {group.credits}</p>{/if}
               {#each cheats as row, index ('revisionId' in row ? row.revisionId : sectionActionKey(row.entryId, row.sectionIndex))}
                 {@const present = installedIndex.has(installedTupleKey(group.buildId,cheatFileName(row.name,group.buildId)))}
                 {@const rating = ratingsReady && row.fingerprint ? ratings[row.fingerprint] ?? {up:0, down:0} : undefined}
                 {#if firstCount && index === 0}
-                  <h3>{sortOrder === 'custom' ? 'My cheats' : 'Community cheats'}</h3>
+                  <h3>{sortOrder === 'custom' ? 'Added cheats' : 'Community cheats'}</h3>
                 {:else if firstCount && index === firstCount}
                   <h3>Other cheats</h3>
                 {/if}
                 <div class="cheat-row" class:rated-row={!!rating}>
                   <details id={'revisionId' in row ? 'community-'+row.entryId : undefined}>
-                    <summary><Icon name="expand" size={20} /><span>{row.name}{'custom' in row && row.custom ? ' · Custom' : ''}
+                    <summary><Icon name="expand" size={20} /><span>{row.name}{'custom' in row && row.custom ? ' · Added by you' : ''}
                       {#if 'revisionId' in row}<small>Community submission{row.masterCode ? ' · Includes required master code' : ''}</small>{/if}
                     </span></summary>
                     {#if 'credits' in row && mixedSources && row.credits}<small>Credits: {row.credits}</small>{/if}
@@ -531,7 +531,7 @@
                 <div class="file-row"><details><summary><Icon name="expand" size={20} /><span>Custom entry #{entry.entryId}</span></summary><pre>{entry.content}</pre></details><button class="md-icon-button" aria-label={`Delete custom entry ${entry.entryId}`} disabled={working} onclick={()=>removeCustom(entry.entryId)}><Icon name="delete" /></button></div>
               {/each}
             </details>
-          {:else}{#if !catalogLoading && !catalogError}<p class="support">{chosenBuild ? 'No cheats for this version yet. Choose All builds to browse other versions.' : 'No cheats yet. Fetch online or add a custom cheat.'}</p>{/if}{/each}
+          {:else}{#if !catalogLoading && !catalogError}<p class="support">{chosenBuild ? 'No cheats for this version yet. Choose All versions to see cheats for other versions.' : 'No cheats yet. Get cheats from Cheatslips or add your own.'}</p>{/if}{/each}
         </div>
     </div>
   {:else}<div class="empty"><span class="empty-art"><Icon name="game" size={48} /></span><h1>Choose a game</h1><p>Browse its versions and manage cheats in one place.</p></div>{/if}
@@ -553,9 +553,9 @@
   <fieldset class="version-choices">
     <legend>EDC remembers your choice for this game.</legend>
     <label><input type="radio" name={`${id}-version`} checked={versionPreference === null} onchange={()=>chooseVersion(null)} />
-      <span>Latest detected version<small>{latestDescription}</small></span></label>
+      <span>Newest game version<small>{latestDescription}</small></span></label>
     <label><input type="radio" name={`${id}-version`} checked={versionPreference === ALL_BUILDS} onchange={()=>chooseVersion(ALL_BUILDS)} />
-      <span>All builds</span></label>
+      <span>All versions</span></label>
     {#each choices as [build, version] (build)}
       <label><input type="radio" name={`${id}-version`} checked={versionPreference === build} onchange={()=>chooseVersion(build)} />
         <span>{version.label}{#each version.files as filename}<small>{filename}</small>{/each}<small>Build {build}</small></span></label>
@@ -583,7 +583,7 @@
   <CommunityShare gameName={game.baseName} titleId={catalogTitle} buildId={shareForm.buildId} section={shareForm.section}
     ondispute={row=>{shareForm=null;reporting=row;}} onclose={()=>shareForm=null} onview={viewShared} />
 {/if}
-<Dialog open={customOpen} fullScreen title="Add custom cheat" onclose={()=>customOpen=false}>
+<Dialog open={customOpen} fullScreen title="Add cheat" onclose={()=>customOpen=false}>
   <form id="custom-cheat-form" onsubmit={(event)=>{event.preventDefault();saveCustom();}}>
     <label class="md-field">Build ID<input bind:value={customBuild} required disabled={working} /></label>
     <label class="md-field">Cheat name<input bind:value={() => customName, setCustomName} required disabled={working} /></label>
