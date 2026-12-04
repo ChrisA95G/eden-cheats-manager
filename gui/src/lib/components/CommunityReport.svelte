@@ -19,13 +19,15 @@
   }
 </script>
 
-<Dialog open title="Report code" subtitle={row.name} onclose={()=>{if (!busy) onclose();}}>
+<Dialog open title="Report a problem" subtitle={row.name} onclose={()=>{if (!busy) onclose();}}>
   <form id="community-report" onsubmit={e=>{e.preventDefault();void send();}}>
     <p>Build {row.buildId}</p>
-    <label class="md-field">Reason<select bind:value={category} required disabled={busy}>
+    <label class="md-field">What’s wrong with this cheat?<select bind:value={category} required disabled={busy}>
       <option value="" disabled>Choose a reason</option>
-      <option value="damage">Crash or save damage</option><option value="misleading">Misleading behavior</option>
-      <option value="rights">Rights issue</option><option value="other">Other</option>
+      <option value="damage">It crashed my game or damaged my save</option>
+      <option value="misleading">It doesn’t do what the description says</option>
+      <option value="rights">It was shared without permission</option>
+      <option value="other">Something else</option>
     </select></label>
     <label class="md-field">Note (optional)<textarea bind:value={note} maxlength="1000" disabled={busy}></textarea></label>
     {#if error}<p role="alert">{error}</p>{/if}

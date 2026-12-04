@@ -506,15 +506,15 @@
                 <div class="cheat-row" class:rated-row={!!rating}>
                   <details id={'revisionId' in row ? 'community-'+row.entryId : undefined}>
                     <summary><Icon name="expand" size={20} /><span>{row.name}{'custom' in row && row.custom ? ' · Added by you' : ''}
-                      {#if 'revisionId' in row}<small>Community submission{row.masterCode ? ' · Includes required master code' : ''}</small>{/if}
+                      {#if 'revisionId' in row}<small>Community cheat{row.masterCode ? ' · Includes required master code' : ''}</small>{/if}
                     </span></summary>
                     {#if 'credits' in row && mixedSources && row.credits}<small>Credits: {row.credits}</small>{/if}
                     <pre>{'revisionId' in row ? installText(row) : row.content}</pre>
                   </details>
                   {#if 'revisionId' in row}
-                    <button class="md-button md-button--text cheat-secondary" onclick={()=>reporting=row}>Report code</button>
+                    <button class="md-button md-button--text cheat-secondary" onclick={()=>reporting=row}>Report a problem</button>
                   {:else if communityEnabled && row.custom}
-                    <button class="md-button md-button--text cheat-secondary" onclick={()=>shareForm={section:row,buildId:group.buildId}}>Share with the community</button>
+                    <button class="md-button md-button--text cheat-secondary" onclick={()=>shareForm={section:row,buildId:group.buildId}}>Share</button>
                   {/if}
                   {#if rating}
                     {@const total = rating.up + rating.down}

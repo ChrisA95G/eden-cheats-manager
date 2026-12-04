@@ -38,7 +38,7 @@
   }
 </script>
 
-<Dialog open fullScreen title="Share cheat" subtitle={gameName} onclose={()=>{if (!sending) onclose();}}>
+<Dialog open fullScreen title="Share with the community" subtitle={gameName} onclose={()=>{if (!sending) onclose();}}>
   {#if result}
     {#if result.status === 'hidden' || result.status === 'withdrawn'}
       <p>This code is unavailable. {result.reason}</p>
@@ -53,7 +53,7 @@
     {/if}
     {#if result.receipt}
       <label class="md-field">Your private key<input readonly value={result.receipt} /></label>
-      <p>Save this key if you ever need to request a correction.</p>
+      <p>Keep this key somewhere safe. If you need a correction, the EDC team can use it to verify that you shared this cheat.</p>
     {/if}
   {:else}
     <form id="community-share" onsubmit={e=>{e.preventDefault();void submit();}}>
