@@ -1,5 +1,7 @@
 <script>
   import Icon from './ui/Icon.svelte';
+  import { favoriteGames } from '../domain/library-preferences.js';
+  import { normalizeTitleId } from '../domain/library.js';
 
   /** @typedef {import('../api/types.js').GameGroup} GameGroup */
   /** @typedef {import('../api/types.js').TitleEntry} TitleEntry */
@@ -59,9 +61,12 @@
   }
 
   let normalizedQuery = $derived(query.trim().toLowerCase());
-  let filteredGames = $derived.by(() => normalizedQuery
-    ? games.filter((group) => groupMatches(group, normalizedQuery))
-    : games);
+  let filteredGames = $derived.by(() => {
+    const matches = normalizedQuery ? games.filter(group => groupMatches(group, normalizedQuery)) : games;
+    const favorites = $favoriteGames;
+    return [...matches].sort((a, b) =>
+      Number(favorites.has(normalizeTitleId(b.baseTitleId))) - Number(favorites.has(normalizeTitleId(a.baseTitleId))));
+  });
   let refreshing = $derived(refreshPhase === 'loading');
   let needsSetup = $derived(packageLibrary?.state === 'notConfigured');
   let libraryError = $derived(refreshError || (packageLibrary?.state === 'error' ? packageLibrary.message : '')
@@ -160,9 +165,11 @@
       </div>
     {:else}
       <div class="game-grid" role="list" aria-label="Games">
-        {#each filteredGames as group}
-          <article class="game-card" role="listitem">
-            <button type="button" class="game-card__header md-list-item"
+        {#each filteredGames as group (group.baseTitleId)}
+          {@const titleId = normalizeTitleId(group.baseTitleId)}
+          {@const favorite = $favoriteGames.has(titleId)}
+          <article class="game-card md-list-item" class:selected={selectedTitleId === group.baseTitleId} role="listitem">
+            <button type="button" class="game-card__header"
               data-title-id={group.baseTitleId}
               aria-current={selectedTitleId === group.baseTitleId ? 'true' : undefined}
               onclick={() => onselect(group.baseTitleId)}>
@@ -184,7 +191,11 @@
                 {/if}
               </div>
             </button>
-
+            <button type="button" class="md-icon-button favorite" aria-pressed={favorite}
+              aria-label={`Favorite ${group.baseName || titleId}`} title={favorite ? 'Remove from favorites' : 'Add to favorites'}
+              onclick={() => favoriteGames.save(titleId, favorite ? null : '1')}>
+              <span aria-hidden="true">{favorite ? '★' : '☆'}</span>
+            </button>
           </article>
         {/each}
       </div>
@@ -348,24 +359,36 @@
   }
 
   .game-card {
+    display: flex;
+    align-items: center;
     min-width: 0;
+    gap: 0;
+    padding: 0;
     overflow: hidden;
     border-radius: var(--md-sys-shape-corner-medium);
+    background: var(--md-sys-color-surface-container-low);
   }
+
+  .game-card.selected {
+    color: var(--md-sys-color-on-secondary-container);
+    background: var(--md-sys-color-secondary-container);
+  }
+  .favorite { margin-inline-end: 4px; font-size: 24px; }
+  .favorite[aria-pressed="true"] { color: var(--md-sys-color-primary); }
+  .favorite::before { content: none; }
 
   .game-card__header {
     display: flex;
+    flex: 1;
     min-width: 0;
     align-items: center;
     gap: 1rem;
     padding: 1rem;
     height: 100%;
-    background: var(--md-sys-color-surface-container-low);
-  }
-
-  .game-card__header[aria-current="true"] {
-    color: var(--md-sys-color-on-secondary-container);
-    background: var(--md-sys-color-secondary-container);
+    color: inherit;
+    background: transparent;
+    border: 0;
+    text-align: start;
   }
 
   .game-card__header:focus-visible { outline-offset: -2px; border-radius: inherit; }
