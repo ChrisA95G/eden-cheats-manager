@@ -6,6 +6,8 @@ import adapter from "@sveltejs/adapter-static";
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
+  // Keep hot-reloaded styles with their component in the dev WebView.
+  vitePlugin: { emitCss: process.env.NODE_ENV !== "development" },
   kit: {
     adapter: adapter({
       fallback: "index.html",
