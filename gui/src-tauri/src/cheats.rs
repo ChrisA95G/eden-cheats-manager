@@ -10,6 +10,46 @@ pub struct InstalledCheat {
     pub sections: Vec<InstalledSection>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledFile {
+    pub title_id: String,
+    pub build_id: String,
+    pub cheat_name: String,
+    pub destination: String,
+}
+
+impl InstalledFile {
+    pub(crate) fn contains_code(
+        &self,
+        base_title: &str,
+        fingerprint: &str,
+    ) -> Result<bool, String> {
+        validate_cheat_target(&self.title_id, &self.cheat_name, &self.build_id)?;
+        let filename = format!("{}.txt", self.build_id);
+        let parts = [
+            self.title_id.as_str(),
+            &self.cheat_name,
+            "cheats",
+            &filename,
+        ];
+        #[cfg(target_os = "android")]
+        let file =
+            crate::android_native::open_installed_cheat(&parts.join("/"), &self.destination)?;
+        #[cfg(not(target_os = "android"))]
+        let file = {
+            let path = checked_path(&self.destination, &parts)?;
+            if !path.is_file() {
+                return Ok(false);
+            }
+            std::fs::File::open(path).map_err(|e| e.to_string())?
+        };
+        Ok(installed_sections(file, base_title, &self.build_id)
+            .iter()
+            .any(|section| section.fingerprint == fingerprint))
+    }
+}
+
 pub(crate) fn installed_sections(
     file: std::fs::File,
     base_title: &str,

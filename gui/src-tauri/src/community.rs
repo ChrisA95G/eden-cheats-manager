@@ -612,11 +612,28 @@ mod tests {
                 destination: dir.path().to_str().unwrap().into(),
                 replace: false,
             };
+            let id = &revision.fingerprint();
+            let rating = votes::ratings(&mut service, &code.title_id)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert!(!rating.can_vote);
+            assert_eq!(rating.up, 0);
             let failure = install_verified(&mut service, &revision, &target, |_| {
                 Err("Write failed".into())
             })
             .await;
             assert_eq!(failure.unwrap_err(), "Write failed");
+            assert!(votes::cast(
+                &mut service,
+                &code.title_id,
+                id,
+                Some(votes::Choice::Up),
+                None
+            )
+            .await
+            .is_err());
             install_verified(&mut service, &revision, &target, |text| {
                 crate::cheats::write_cheat_pc(
                     &target.destination,
@@ -646,6 +663,62 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(digest, hash(&bytes));
+            // Simulate an existing beta install whose one-off token wasn't retained.
+            service.db.execute("DELETE FROM voting_keys", []).unwrap();
+            let up = Some(votes::Choice::Up);
+            let down = Some(votes::Choice::Down);
+            for (choice, yes, no) in [(up, 1, 0), (up, 1, 0), (down, 0, 1), (None, 0, 0)] {
+                let rating = votes::cast(&mut service, &code.title_id, id, choice, None)
+                    .await
+                    .unwrap();
+                assert_eq!((rating.up, rating.down, rating.choice), (yes, no, choice));
+                let read = votes::ratings(&mut service, &code.title_id)
+                    .await
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+                assert!(read.can_vote);
+                assert_eq!(read.choice, choice);
+            }
+            // This profile has a pre-existing, renamed cheat and no install history.
+            let mut reader = Service {
+                base: service.base.clone(),
+                db: Connection::open_in_memory().unwrap(),
+                client: Client::new(),
+            };
+            reader.db.execute_batch(SCHEMA).unwrap();
+            let legacy = crate::cheats::InstalledFile {
+                title_id: code.title_id.clone(),
+                build_id: code.build_id.clone(),
+                cheat_name: "Old pack".into(),
+                destination: target.destination.clone(),
+            };
+            let legacy_dir = dir
+                .path()
+                .join(&legacy.title_id)
+                .join(&legacy.cheat_name)
+                .join("cheats");
+            std::fs::create_dir_all(&legacy_dir).unwrap();
+            let legacy_file = legacy_dir.join(format!("{}.txt", legacy.build_id));
+            let contents =
+                "{Setup}\n04000000 00000004 00000002\n[Catalog name]\n04000000 00000000 00000001";
+            std::fs::write(&legacy_file, contents.replace("00000002", "00000003")).unwrap();
+            assert!(
+                votes::cast(&mut reader, &code.title_id, id, up, Some(&legacy))
+                    .await
+                    .is_err()
+            );
+            assert!(votes::cast(&mut reader, &code.title_id, id, up, None)
+                .await
+                .is_err());
+            std::fs::write(&legacy_file, contents).unwrap();
+            votes::cast(&mut reader, &code.title_id, id, up, Some(&legacy))
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&legacy_file).unwrap(), contents);
+            let rows = votes::ratings(&mut service, &code.title_id).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!((rows[0].up, rows[0].choice), (1, None));
             service.base = Url::parse("http://127.0.0.1:0/").unwrap();
             assert!(
                 install_verified(&mut service, &revision, &target, |_| panic!(

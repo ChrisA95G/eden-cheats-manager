@@ -270,7 +270,7 @@ pub(super) fn parse_saf_response(response: String) -> Result<String, String> {
 }
 
 #[cfg(target_os = "android")]
-pub(super) fn open_installed_cheat(
+pub(crate) fn open_installed_cheat(
     relative_path: &str,
     destination_id: &str,
 ) -> Result<std::fs::File, String> {

@@ -5,6 +5,8 @@ mod library_discovery;
 mod package_discovery;
 mod saf;
 
+#[cfg(target_os = "android")]
+pub(crate) use self::jni::open_installed_cheat;
 pub use self::library_discovery::*;
 pub use self::package_discovery::*;
 pub use self::saf::*;

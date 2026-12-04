@@ -90,6 +90,8 @@ pub fn run() {
             community::install_provided,
             community::community_status,
             community::community_report,
+            community::votes::community_ratings,
+            community::votes::community_vote,
             feedback::feedback_enabled,
             feedback::send_feedback,
             // local cheats lookup + custom cheats
