@@ -1,7 +1,8 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import * as backend from '../api/backend.js';
-  import { cheatFileName, createInstalledIndex, groupCheatEntries, installedTupleKey } from '../domain/cheats.js';
+  import { cheatFileName, cheatSortOptions, cheatSortOrder, createInstalledIndex, groupCheatEntries,
+    installedTupleKey, sectionActionKey, sortBuildCheats } from '../domain/cheats.js';
   import { candidateKey, fallbackCandidate, gameCheatTarget, libraryCandidatesForGame, reconcileCandidate } from '../domain/library.js';
   import { createRequestRevisions } from '../domain/request-revisions.js';
   import * as community from '../api/community';
@@ -32,11 +33,19 @@
   // A custom folder has no emulator creating title-ID folders, so any known game can install into it.
   let canInstall = $derived(Boolean(target) && (installMode === 'custom' || target?.installed === true));
   let activeTab = $state('catalog');
+  const sortKey = 'ecm-cheat-sort';
+  let sortOrder = $state(cheatSortOrder(null));
+  /** @param {string} value */
+  function setSortOrder(value) {
+    sortOrder = cheatSortOrder(value);
+    try { localStorage.setItem(sortKey, sortOrder); } catch { /* Keep the choice for this session. */ }
+  }
   let optionsOpen = $state(false);
   let versionOpen = $state(false);
   let optionsMenu = $state(/** @type {HTMLDetailsElement|null} */ (null));
   let imageFailed = $state(false);
   onMount(() => {
+    try { sortOrder = cheatSortOrder(localStorage.getItem(sortKey)); } catch { /* Use the default. */ }
     /** @param {PointerEvent} event */
     const dismiss = event => { if (event.target instanceof Node && !optionsMenu?.contains(event.target)) optionsOpen = false; };
     /** @param {KeyboardEvent} event */
@@ -381,29 +390,48 @@
               <button class="md-button md-button--tonal" disabled={working} onclick={onsettings} aria-label="Connect Cheatslips to fetch online"><Icon name="key" size={20} />Connect source</button>
             {/if}
             <button class="md-button md-button--outlined" disabled={working} onclick={()=>{customBuild=chosenBuild;customContent='';actionError='';customOpen=true;}}><Icon name="add" size={20} />Custom cheat</button>
-            <button class="md-icon-button refresh-catalog" aria-label="Refresh cheat catalog" disabled={catalogLoading || working} onclick={()=>{void read('catalog',context());void refreshCommunity();}}><Icon name="refresh" /></button>
+            <div class="catalog-tools">
+              <label class="md-button md-button--text catalog-sort">Sort <Icon name="expand" size={18} />
+                <select aria-label="Sort cheats" value={sortOrder} onchange={event => setSortOrder(event.currentTarget.value)}>
+                  {#each cheatSortOptions as option}
+                    <option value={option.value}>{option.label}</option>
+                  {/each}
+                </select>
+              </label>
+              <button class="md-icon-button" aria-label="Refresh cheat catalog" disabled={catalogLoading || working} onclick={()=>{void read('catalog',context());void refreshCommunity();}}><Icon name="refresh" /></button>
+            </div>
           </div>
           {#if installMode === 'direct' && !target.installed}<p class="support">Open this game in your emulator before installing cheats.</p>{/if}
           {#if catalogError}<p class="error" role="alert">{catalogError}</p>{/if}
           {#if catalogLoading || working}<div class="md-progress" role="progressbar" aria-label={working ? 'Saving changes' : 'Loading cheat catalog'}></div>{/if}
           {#if communityEnabled && (communityError || sharedReadError)}<p class="support" role="status">{lastCommunitySync ? 'Community catalog last synced '+new Date(lastCommunitySync*1000).toLocaleString()+'.' : 'Community catalog has not synced yet.'} {communityError || sharedReadError}</p>{/if}
           {#each visibleGroups as group (group.buildId)}
+            {@const cheats = sortBuildCheats(group.sections, group.community, sortOrder)}
+            {@const customCount = group.sections.filter(section => section.custom).length}
+            {@const firstCount = sortOrder === 'custom' ? customCount : sortOrder === 'community' ? group.community.length : 0}
+            {@const mixedSources = customCount > 0 || group.community.length > 0}
             <details class="build-group" open={chosenBuild === group.buildId}>
-              <summary><span>{group.sections.length + group.community.length} cheat{group.sections.length + group.community.length === 1 ? '' : 's'}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
-              {#if group.credits && !group.community.length}<p class="support">Credits: {group.credits}</p>{/if}
-              {#each group.sections as section}
-                {@const present = installedIndex.has(installedTupleKey(group.buildId,cheatFileName(section.name,group.buildId)))}
-                <div class="cheat-row"><details><summary><Icon name="expand" size={20} /><span>{section.name}{section.custom ? ' · Custom' : ''}</span></summary>
-                  {#if group.community.length && section.credits}<small>Credits: {section.credits}</small>{/if}
-                  <pre>{section.content}</pre></details>
-                  {#if communityEnabled && section.custom}<button class="md-button md-button--text" onclick={()=>shareForm={section,buildId:group.buildId}}>Share with the community</button>{/if}
-                  <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>install(group.buildId,section)}>{present ? 'Replace file' : 'Install'}</button></div>
-              {/each}
-              {#each group.community as row (row.revisionId)}
+              <summary><span>{cheats.length} cheat{cheats.length === 1 ? '' : 's'}{customCount ? ` · ${customCount} custom` : ''}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
+              {#if group.credits && !mixedSources}<p class="support">Credits: {group.credits}</p>{/if}
+              {#each cheats as row, index ('revisionId' in row ? row.revisionId : sectionActionKey(row.entryId, row.sectionIndex))}
+                {@const present = installedIndex.has(installedTupleKey(group.buildId,cheatFileName(row.name,group.buildId)))}
+                {#if firstCount && index === 0}
+                  <h3>{sortOrder === 'custom' ? 'My cheats' : 'Community cheats'}</h3>
+                {:else if firstCount && index === firstCount}
+                  <h3>Other cheats</h3>
+                {/if}
                 <div class="cheat-row">
-                  <details id={'community-'+row.entryId}><summary>{row.name}<small>Community submission{row.masterCode ? ' · Includes required master code' : ''}</small></summary><pre>{installText(row)}</pre></details>
-                  <button class="md-button md-button--text" onclick={()=>reporting=row}>Report code</button>
-                  <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>installShared(row)}>{installedIndex.has(installedTupleKey(row.buildId,cheatFileName(row.name,row.buildId))) ? 'Replace file' : 'Install'}</button>
+                  {#if 'revisionId' in row}
+                    <details id={'community-'+row.entryId}><summary>{row.name}<small>Community submission{row.masterCode ? ' · Includes required master code' : ''}</small></summary><pre>{installText(row)}</pre></details>
+                    <button class="md-button md-button--text" onclick={()=>reporting=row}>Report code</button>
+                    <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>installShared(row)}>{present ? 'Replace file' : 'Install'}</button>
+                  {:else}
+                    <details><summary><Icon name="expand" size={20} /><span>{row.name}{row.custom ? ' · Custom' : ''}</span></summary>
+                      {#if mixedSources && row.credits}<small>Credits: {row.credits}</small>{/if}
+                      <pre>{row.content}</pre></details>
+                    {#if communityEnabled && row.custom}<button class="md-button md-button--text" onclick={()=>shareForm={section:row,buildId:group.buildId}}>Share with the community</button>{/if}
+                    <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>install(group.buildId,row)}>{present ? 'Replace file' : 'Install'}</button>
+                  {/if}
                 </div>
               {/each}
               {#each group.customEntries as entry (entry.entryId)}
@@ -502,7 +530,10 @@
   .tabs button[aria-selected="true"] > span::after { position:absolute; content:''; inset-inline:-4px; bottom:0; height:3px; border-radius:3px 3px 0 0; background:var(--md-sys-color-primary); }
   .tabs button:hover { background:rgb(var(--md-sys-color-primary-rgb) / 0.08); }
   .catalog-actions { margin-bottom:8px; }
-  .refresh-catalog { margin-inline-start:auto; }
+  .catalog-tools { display:flex; align-items:center; margin-inline-start:auto; }
+  .catalog-sort { padding-inline:12px; }
+  .catalog-sort select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+  .catalog-sort:focus-within { outline:2px solid var(--md-sys-color-primary); outline-offset:2px; }
   .options-menu { position:relative; flex:none; }
   .options-menu > summary { list-style:none; }
   .options-menu > summary::-webkit-details-marker { display:none; }
@@ -511,6 +542,7 @@
   .file-row, .cheat-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 0; border-bottom:1px solid var(--md-sys-color-outline-variant); } .file-row > div,.file-row > details,.cheat-row > details { flex:1; min-width:0; overflow-wrap:anywhere; }
   .build-group { margin-top:12px; padding:0 16px; border-radius:var(--md-sys-shape-corner-medium); background:var(--md-sys-color-surface-container-low); }
   .build-group[open] { padding-bottom:8px; }
+  .build-group h3 { margin:12px 0 0; font:var(--md-sys-typescale-title-small); }
   summary { cursor:pointer; min-height:48px; align-content:center; overflow-wrap:anywhere; list-style:none; }
   summary::-webkit-details-marker { display:none; }
   .build-group > summary { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:72px; font:var(--md-sys-typescale-title-medium); }

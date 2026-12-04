@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 
 import {
   cheatFileName,
+  cheatSortOrder,
   createInstalledIndex,
   groupCheatEntries,
   installedTupleKey,
   parseCheatSections,
   sectionActionKey,
+  sortBuildCheats,
   toCheatName,
 } from './cheats.js';
 
@@ -103,4 +105,26 @@ test('installed and pending keys are collision-safe and normalize only Build ID 
   const index = createInstalledIndex([{ buildId: 'abc', cheatName: 'Exact Name' }]);
   assert.equal(index.has(installedTupleKey('ABC', 'Exact Name')), true);
   assert.equal(index.has(installedTupleKey('ABC', 'exact name')), false);
+});
+
+test('build sorting preserves row identity and orders names across all sources', () => {
+  const [group] = groupCheatEntries([
+    { id: 1, buildId: 'ABC', content: '[Speed 10]\n1\n[HP]\n2', credits: '', description: '', custom: false },
+    { id: 2, buildId: 'ABC', content: '[hp]\n3\n[Armor]\n4', credits: '', description: '', custom: true },
+  ]);
+  const [speed, hp, customHp, armor] = group.sections;
+  const shared = { titleId: 'game', buildId: 'ABC', name: 'speed 2', code: '5', masterCode: null,
+    entryId: 'entry', revisionId: 'revision' };
+  assert.deepEqual(sortBuildCheats(group.sections, [shared], 'custom'), [customHp, armor, speed, hp, shared]);
+  assert.deepEqual(sortBuildCheats(group.sections, [shared], 'community'), [shared, speed, hp, customHp, armor]);
+  assert.deepEqual(sortBuildCheats(group.sections, [shared], 'name'), [armor, hp, customHp, shared, speed]);
+  assert.deepEqual(group.sections, [speed, hp, customHp, armor]);
+  assert.deepEqual(sortBuildCheats([], [shared], 'custom'), [shared]);
+});
+
+test('missing and unknown sort preferences default to custom first', () => {
+  assert.equal(cheatSortOrder(null), 'custom');
+  assert.equal(cheatSortOrder('unknown'), 'custom');
+  assert.equal(cheatSortOrder('community'), 'community');
+  assert.equal(cheatSortOrder('name'), 'name');
 });

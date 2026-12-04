@@ -106,6 +106,33 @@ export function groupCheatEntries(entries) {
   return [...groups.values()];
 }
 
+export const cheatSortOptions = /** @type {const} */ ([
+  { value: 'custom', label: 'Custom first' },
+  { value: 'community', label: 'Community first' },
+  { value: 'name', label: 'Name (A–Z)' },
+]);
+
+/** @param {string|null} value */
+export function cheatSortOrder(value) {
+  return cheatSortOptions.find(option => option.value === value)?.value ?? 'custom';
+}
+
+const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+/**
+ * @param {CheatSection[]} sections
+ * @param {import('../api/community').Revision[]} community
+ * @param {ReturnType<typeof cheatSortOrder>} order
+ */
+export function sortBuildCheats(sections, community, order) {
+  if (order === 'community') return [...community, ...sections];
+  if (order === 'name') {
+    return [...sections, ...community].sort((a, b) => byName.compare(a.name, b.name));
+  }
+  return [...sections.filter(section => section.custom),
+    ...sections.filter(section => !section.custom), ...community];
+}
+
 /** @param {string} buildId @param {string} cheatName */
 export function installedTupleKey(buildId, cheatName) {
   return JSON.stringify([buildId.toUpperCase(), cheatName]);
