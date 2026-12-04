@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  ALL_BUILDS,
   candidateKey,
   cheatLibraryGroups,
   createLibraryState,
   fallbackCandidate,
   gameCheatTarget,
+  gameVersionSelection,
   libraryCandidatesForGame,
-  reconcileCandidate,
   reduceLibraryState,
 } from './library.js';
 
@@ -119,23 +120,49 @@ test('game candidates include package-only games and deduplicate Eden correlatio
   assert.deepEqual(libraryCandidatesForGame(readyLibrary([], [{baseTitleId:dlc.baseTitleId, versions:[dlc]}]), dlc.baseTitleId), []);
 });
 
-test('candidate reconciliation preserves duplicates and never auto-selects', () => {
+test('version choices match by build across packages and keep a missing saved build selectable', () => {
   /** @type {{ source: 'library', package: GameVersionPackage }[]} */
   const candidates = [
-    { source: 'library', package: packageRecord('a/game.nsp', 'SAME') },
-    { source: 'library', package: packageRecord('b/game.nsp', 'SAME') },
+    { source: 'library', package: packageRecord('a/game.nsp', 'abcdef') },
+    { source: 'library', package: packageRecord('b/game.xci', 'ABCDEF') },
   ];
 
-  assert.equal(reconcileCandidate(null, candidates), null);
-  assert.equal(reconcileCandidate(candidates[1], candidates), candidates[1]);
-  assert.equal(reconcileCandidate(candidates[1], [candidates[0]]), null);
+  const { choices } = gameVersionSelection(candidates, 'ABCDEF');
+  assert.deepEqual([...choices.keys()], ['ABCDEF']);
+  assert.deepEqual(choices.get('ABCDEF')?.files, new Set(['game.nsp', 'game.xci']));
   assert.notEqual(candidateKey(candidates[0]), candidateKey(candidates[1]));
 
-  const replacedInPlace = {
+  const replaced = { ...candidates[0], package: packageRecord('a/game.nsp', 'DIFFERENT') };
+  const pinned = gameVersionSelection([replaced], 'ABCDEF');
+  assert.deepEqual([...pinned.choices.keys()], ['DIFFERENT', 'ABCDEF']);
+  assert.equal(pinned.latestBuild, 'DIFFERENT');
+  assert.equal(pinned.chosenBuild, 'ABCDEF');
+});
+
+test('automatic selection follows the highest detected update and respects per-game overrides', () => {
+  /** @param {string} build @param {string} kind @param {number} version */
+  const candidate = (build, kind, version) => ({
     source: /** @type {const} */ ('library'),
-    package: packageRecord('b/game.nsp', 'REPLACED'),
-  };
-  assert.equal(reconcileCandidate(candidates[1], [replacedInPlace]), null);
+    package: { ...packageRecord('game.nsp', build), contentKind: kind, version },
+  });
+  const base = candidate('BASE', 'application', 20);
+  const first = candidate('FIRST', 'patch', 2);
+  const latest = candidate('LATEST', 'patch', 10);
+  const packages = [first, base, latest];
+
+  assert.equal(gameVersionSelection([], null).chosenBuild, '');
+  assert.equal(gameVersionSelection([base], null).chosenBuild, 'BASE');
+  assert.equal(gameVersionSelection([base, first], null).chosenBuild, 'FIRST');
+  assert.equal(gameVersionSelection(packages, null).chosenBuild, 'LATEST');
+  assert.equal(gameVersionSelection(packages, 'FIRST').chosenBuild, 'FIRST');
+  const all = gameVersionSelection(packages, ALL_BUILDS);
+  assert.equal(all.chosenBuild, '');
+  assert.deepEqual([...all.choices.keys()], ['LATEST', 'FIRST', 'BASE']);
+
+  const tied = candidate('ANOTHER', 'patch', 10);
+  assert.equal(gameVersionSelection([latest, tied], null).chosenBuild,
+    gameVersionSelection([tied, latest], null).chosenBuild);
+  assert.equal(gameVersionSelection([candidate('', 'patch', 11), first], null).chosenBuild, 'FIRST');
 });
 
 test('fallback candidates remain tagged separately from library records', () => {
@@ -156,6 +183,9 @@ test('fallback candidates remain tagged separately from library records', () => 
   assert.equal(candidate.source, 'fallback');
   assert.equal(candidate.label, 'owned-game.xci');
   assert.match(candidateKey(candidate), /^\["fallback"/);
+  const selection = gameVersionSelection([candidate], null);
+  assert.equal(selection.chosenBuild, 'ABCDEF');
+  assert.deepEqual(selection.choices.get('ABCDEF')?.files, new Set(['owned-game.xci']));
 });
 
 test('library reducer never falls back to Eden-only or stale games after setup or scan errors', () => {

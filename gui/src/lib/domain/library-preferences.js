@@ -42,3 +42,4 @@ function titlePreferences(prefix) {
 }
 
 export const favoriteGames = titlePreferences('ecm-favorite-game:');
+export const installedVersions = titlePreferences('ecm-installed-version:');

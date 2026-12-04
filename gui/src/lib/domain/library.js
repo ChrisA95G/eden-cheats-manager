@@ -86,17 +86,36 @@ export function candidateKey(candidate) {
   ]);
 }
 
-/**
- * Retain a previously explicit choice only while that same candidate exists.
- * A newly available candidate is never selected implicitly.
- *
- * @param {PackageCandidate | null} selected
+export const ALL_BUILDS = 'all';
+
+/** A missing preference follows the latest detected package. A build ID pins that version.
  * @param {PackageCandidate[]} candidates
+ * @param {string|null} preference
  */
-export function reconcileCandidate(selected, candidates) {
-  if (!selected) return null;
-  const selectedKey = candidateKey(selected);
-  return candidates.find((candidate) => candidateKey(candidate) === selectedKey) ?? null;
+export function gameVersionSelection(candidates, preference) {
+  const packages = candidates.map(candidate => candidate.source === 'library'
+    ? { pkg: candidate.package, filename: candidate.package.filename }
+    : { pkg: candidate.metadata, filename: candidate.label });
+  packages.sort((a, b) => Number(b.pkg.contentKind === 'patch') - Number(a.pkg.contentKind === 'patch')
+    || b.pkg.version - a.pkg.version
+    || a.pkg.buildId.toUpperCase().localeCompare(b.pkg.buildId.toUpperCase()));
+
+  /** @type {Map<string, {label: string, files: Set<string>}>} */
+  const choices = new Map();
+  for (const { pkg, filename } of packages) {
+    const build = pkg.buildId.trim().toUpperCase();
+    if (!build) continue;
+    const label = pkg.contentKind === 'application' ? 'Base game' : `Update (v${pkg.version})`;
+    const choice = choices.get(build) ?? { label, files: new Set() };
+    choice.files.add(filename);
+    choices.set(build, choice);
+  }
+  const latestBuild = choices.keys().next().value ?? '';
+  const chosenBuild = preference === ALL_BUILDS ? '' : preference ?? latestBuild;
+  if (chosenBuild && !choices.has(chosenBuild)) {
+    choices.set(chosenBuild, { label: 'Saved build', files: new Set() });
+  }
+  return { choices, latestBuild, chosenBuild };
 }
 
 /**

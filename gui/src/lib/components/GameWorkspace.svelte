@@ -3,7 +3,8 @@
   import * as backend from '../api/backend.js';
   import { cheatFileName, cheatSortOptions, cheatSortOrder, createInstalledIndex, groupCheatEntries,
     installedTupleKey, parseCheatSections, sectionActionKey, sortBuildCheats } from '../domain/cheats.js';
-  import { candidateKey, fallbackCandidate, gameCheatTarget, libraryCandidatesForGame, reconcileCandidate } from '../domain/library.js';
+  import { ALL_BUILDS, fallbackCandidate, gameCheatTarget, gameVersionSelection, libraryCandidatesForGame, normalizeTitleId } from '../domain/library.js';
+  import { installedVersions } from '../domain/library-preferences.js';
   import { createRequestRevisions } from '../domain/request-revisions.js';
   import * as community from '../api/community';
   import { installText } from '../domain/community-format.js';
@@ -70,7 +71,6 @@
   let fileActionsBusy = $derived(working || installedLoading || Boolean(installedError)
     || (platform === 'android' && (!destinationId || pendingPicker?.kind === 'cheatInstallFolder')));
   let inspecting = $state(false);
-  let chosen = $state(/** @type {PackageCandidate|null} */ (null));
   let fallback = $state(/** @type {PackageCandidate|null} */ (null));
   let customOpen = $state(false);
   let customBuild = $state('');
@@ -129,7 +129,12 @@
     } catch (cause) { actionError=message(cause); }
   }
   let installedIndex = $derived(createInstalledIndex(installed));
-  let chosenBuild = $derived(chosen ? evidence(chosen).buildId.toUpperCase() : '');
+  let versionTitle = $derived(normalizeTitleId(catalogTitle));
+  let versionPreference = $derived($installedVersions.get(versionTitle) ?? null);
+  let { choices, latestBuild, chosenBuild } = $derived(gameVersionSelection(candidates, versionPreference));
+  let latestDescription = $derived(latestBuild
+    ? `${choices.get(latestBuild)?.label} · Build ${latestBuild}`
+    : 'No build detected. Showing all builds.');
   let visibleGroups = $derived(chosenBuild ? sharedGroups.filter(group => group.buildId === chosenBuild) : sharedGroups);
 
   /** @param {KeyboardEvent} event */
@@ -141,15 +146,12 @@
     document.getElementById(`${id}-${activeTab}-tab`)?.focus();
   }
 
-  /** @param {PackageCandidate} candidate */
-  function versionLabel(candidate) {
-    const value = evidence(candidate);
-    const kind = value.contentKind === 'application' ? 'Base game' : 'Update';
-    return kind;
+  /** @param {string|null} preference */
+  function chooseVersion(preference) {
+    installedVersions.save(versionTitle, preference);
+    versionOpen = false;
   }
 
-  /** @param {PackageCandidate} candidate */
-  function evidence(candidate) { return candidate.source === 'library' ? candidate.package : candidate.metadata; }
   /** @param {unknown} error */
   function message(error) { return error instanceof Error ? error.message : String(error); }
   function context() {
@@ -195,7 +197,7 @@
     untrack(() => {
       requests.beginSelection();
       activeTab = 'catalog'; optionsOpen = false; versionOpen = false; imageFailed = false;
-      catalog = null; installed = []; chosen = null; fallback = null;
+      catalog = null; installed = []; fallback = null;
       catalogError = ''; installedError = ''; actionError = '';
       reporting = null; shareForm = null; working = false; inspecting = false; customOpen = false; confirmation = null;
       catalogLoading = false; installedLoading = false;
@@ -205,10 +207,6 @@
       }
     });
     return () => { requests.beginSelection(); };
-  });
-  $effect(() => {
-    const available = candidates;
-    untrack(() => { chosen = reconcileCandidate(chosen, available); });
   });
 
   /** @param {'catalog'|'installed'} resource @param {()=>Promise<string>} action */
@@ -335,7 +333,7 @@
       if (requests.isCurrent(token)) {
         fallback = fallbackCandidate(result, ctx.platform === 'desktop' ? path.split(/[\\/]/).pop() : androidPackageStatus?.packageName);
         optionsOpen = false;
-        onnotify({tone:'info',message:'Package inspected. Choose it in Game version to see matching cheats.'});
+        onnotify({tone:'info',message:`Detected build ${result.buildId}.`});
       }
     } catch (error) { if (requests.isCurrent(token)) actionError = message(error); }
     finally { if (requests.isCurrent(token)) inspecting = false; }
@@ -372,17 +370,17 @@
         {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
         <div class="version-control">
           <button class="version-picker" aria-haspopup="dialog" aria-labelledby={`${id}-version-label ${id}-version-value`}
-            disabled={working || !candidates.length} aria-describedby={`${id}-version-help`} onclick={()=>versionOpen=true}>
+            disabled={working} aria-describedby={`${id}-version-help`} onclick={()=>versionOpen=true}>
             <span class="version-label" id={`${id}-version-label`}>Game version</span>
-            <span id={`${id}-version-value`}>{chosen ? versionLabel(chosen) : 'Please select a build'}</span><Icon name="expand" />
+            <span id={`${id}-version-value`}>{versionPreference === null ? 'Latest detected version' : choices.get(chosenBuild)?.label ?? 'All builds'}</span><Icon name="expand" />
           </button>
           <div id={`${id}-version-help`} class="version-help">
-            {#if chosenBuild}
-              <span>Showing cheats for build {chosenBuild}.</span>
-            {:else if candidates.length}
-              <span>Choose your base game or update to show matching cheats.</span>
-            {:else}
-              <span>Build ID not detected.</span>
+            {#if versionPreference === null}
+              <span>{latestDescription}</span>
+            {:else if chosenBuild}
+              <span>Build {chosenBuild}</span>
+            {/if}
+            {#if !latestBuild}
               <button class="text-link" onclick={onsettings}>Set up version detection</button>
             {/if}
           </div>
@@ -470,13 +468,14 @@
 
 <Dialog open={versionOpen} title="Game version" onclose={()=>versionOpen=false}>
   <fieldset class="version-choices">
-    <legend class="md-sr-only">Version to show cheats for</legend>
-    <label><input type="radio" name={`${id}-version`} checked={!chosen} onchange={()=>{chosen=null;versionOpen=false;}} />
-      <span>All builds<small>Browse every available cheat build.</small></span></label>
-    {#each candidates as candidate (candidateKey(candidate))}
-      <label><input type="radio" name={`${id}-version`} checked={chosen !== null && candidateKey(chosen) === candidateKey(candidate)}
-        onchange={()=>{chosen=candidate;versionOpen=false;}} />
-        <span>{versionLabel(candidate)}<small>{candidate.source === 'library' ? candidate.package.filename : candidate.label}</small><small>Build {evidence(candidate).buildId}</small></span></label>
+    <legend>EDC remembers your choice for this game.</legend>
+    <label><input type="radio" name={`${id}-version`} checked={versionPreference === null} onchange={()=>chooseVersion(null)} />
+      <span>Latest detected version<small>{latestDescription}</small></span></label>
+    <label><input type="radio" name={`${id}-version`} checked={versionPreference === ALL_BUILDS} onchange={()=>chooseVersion(ALL_BUILDS)} />
+      <span>All builds</span></label>
+    {#each choices as [build, version] (build)}
+      <label><input type="radio" name={`${id}-version`} checked={versionPreference === build} onchange={()=>chooseVersion(build)} />
+        <span>{version.label}{#each version.files as filename}<small>{filename}</small>{/each}<small>Build {build}</small></span></label>
     {/each}
   </fieldset>
   {#snippet actions()}<button class="md-button md-button--text" onclick={()=>versionOpen=false}>Close</button>{/snippet}
