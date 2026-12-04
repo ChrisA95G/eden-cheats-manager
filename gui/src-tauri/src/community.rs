@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
+pub mod votes;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS catalog (revision TEXT PRIMARY KEY, title TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS catalog_by_title ON catalog(title);
@@ -18,6 +20,8 @@ CREATE TABLE IF NOT EXISTS installs (revision TEXT NOT NULL, destination TEXT NO
     build TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL, entry TEXT NOT NULL,
     PRIMARY KEY(revision,destination,title,build,name));
 CREATE TABLE IF NOT EXISTS notices (revision TEXT PRIMARY KEY, reason TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS installed_codes (title TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(title,fingerprint));
+CREATE TABLE IF NOT EXISTS voting_keys (title TEXT PRIMARY KEY, token TEXT NOT NULL);
 ";
 
 fn hash(bytes: impl AsRef<[u8]>) -> String {
@@ -124,6 +128,15 @@ pub struct Revision {
 }
 
 impl Revision {
+    fn fingerprint(&self) -> String {
+        crate::cheat_identity::fingerprint(
+            &self.code.title_id,
+            &self.code.build_id,
+            self.code.master_code.as_deref(),
+            &self.code.code,
+        )
+    }
+
     fn content(&self) -> String {
         let master = self
             .code
@@ -305,8 +318,15 @@ async fn sync(service: &mut Service) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize)]
+pub struct CatalogRevision {
+    #[serde(flatten)]
+    revision: Revision,
+    fingerprint: String,
+}
+
 #[tauri::command]
-pub fn community_catalog(app: AppHandle, title_id: String) -> Result<Vec<Revision>, String> {
+pub fn community_catalog(app: AppHandle, title_id: String) -> Result<Vec<CatalogRevision>, String> {
     let service = Service::open(&app)?;
     let mut stmt = service
         .db
@@ -315,8 +335,14 @@ pub fn community_catalog(app: AppHandle, title_id: String) -> Result<Vec<Revisio
     let rows = stmt
         .query_map([title_id], |r| r.get::<_, String>(0))
         .map_err(msg)?;
-    rows.map(|row| serde_json::from_str(&row.map_err(msg)?).map_err(msg))
-        .collect()
+    rows.map(|row| {
+        let revision: Revision = serde_json::from_str(&row.map_err(msg)?).map_err(msg)?;
+        Ok(CatalogRevision {
+            fingerprint: revision.fingerprint(),
+            revision,
+        })
+    })
+    .collect()
 }
 
 #[derive(Serialize)]
@@ -365,52 +391,89 @@ pub async fn community_install(
     app: AppHandle,
     shown: Revision,
     target: InstallTarget,
-    token: String,
 ) -> Result<(), String> {
     let mut service = Service::open(&app)?;
-    install_verified(&mut service, &shown, &target, &token, |content| {
-        #[cfg(target_os = "android")]
-        {
-            crate::android_native::install_cheat_android_native(
-                target.title_id.clone(),
-                target.cheat_name.clone(),
-                shown.code.build_id.clone(),
-                content.to_owned(),
-                target.destination.clone(),
-                target.replace,
-            )
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            if crate::settings::get_settings(app).pc_load_dir != target.destination {
-                return Err("The install folder changed. Review the destination again.".into());
-            }
-            crate::cheats::write_cheat_pc(
-                &target.destination,
-                &target.title_id,
-                &target.cheat_name,
-                &shown.code.build_id,
-                content,
-                target.replace,
-            )
-        }
+    install_verified(&mut service, &shown, &target, |content| {
+        write_target(&app, &target, &shown.code.build_id, content)
     })
     .await
 }
 
-async fn install_verified(
+fn write_target(
+    app: &AppHandle,
+    target: &InstallTarget,
+    build: &str,
+    content: &str,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        crate::android_native::install_cheat_android_native(
+            target.title_id.clone(),
+            target.cheat_name.clone(),
+            build.to_owned(),
+            content.to_owned(),
+            target.destination.clone(),
+            target.replace,
+        )
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if crate::settings::get_settings(app.clone()).pc_load_dir != target.destination {
+            return Err("The install folder changed. Review the destination again.".into());
+        }
+        crate::cheats::write_cheat_pc(
+            &target.destination,
+            &target.title_id,
+            &target.cheat_name,
+            build,
+            content,
+            target.replace,
+        )
+    }
+}
+
+#[tauri::command]
+pub fn install_provided(
+    app: AppHandle,
+    title_id: String,
+    entry_id: i64,
+    section_index: usize,
+    fingerprint: String,
+    target: InstallTarget,
+) -> Result<(), String> {
+    validate_hex_id(&title_id)?;
+    let path = crate::cheatslips::ensure_cheats_db(&app)?;
+    let source = Connection::open(path).map_err(msg)?;
+    let (build, content): (String, String) = source
+        .query_row(
+            "SELECT build_id,content FROM cheats WHERE id=? AND title_id=? AND custom=0",
+            params![entry_id, target.title_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(msg)?
+        .ok_or("Refresh the cheat list and try again.")?;
+    let section = crate::cheat_identity::provided_sections(&title_id, &build, &content)
+        .into_iter()
+        .nth(section_index)
+        .filter(|s| s.fingerprint.as_deref() == Some(&fingerprint))
+        .ok_or("This cheat changed. Refresh the list and try again.")?;
+    let mut service = Service::open(&app)?;
+    let tx = service
+        .db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(msg)?;
+    votes::record_install(&tx, &title_id, &fingerprint)?;
+    write_target(&app, &target, &build.to_ascii_uppercase(), &section.content)?;
+    tx.commit().map_err(msg)
+}
+
+async fn verify_revision(
     service: &mut Service,
     shown: &Revision,
-    target: &InstallTarget,
     token: &str,
-    write: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), String> {
-    validate_hex_id(&shown.code.title_id)?;
-    crate::cheats::validate_cheat_target(
-        &target.title_id,
-        &target.cheat_name,
-        &shown.code.build_id,
-    )?;
     let url = service.url(&format!("v1/install/{}", shown.revision_id))?;
     let available: Revision = decode(
         service
@@ -424,7 +487,24 @@ async fn install_verified(
     if &available != shown {
         return Err("This cheat changed. Refresh the catalog and review it again.".into());
     }
-    let content = available.content();
+    Ok(())
+}
+
+async fn install_verified(
+    service: &mut Service,
+    shown: &Revision,
+    target: &InstallTarget,
+    write: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    validate_hex_id(&shown.code.title_id)?;
+    crate::cheats::validate_cheat_target(
+        &target.title_id,
+        &target.cheat_name,
+        &shown.code.build_id,
+    )?;
+    let token = votes::voting_key(&service.db, &shown.code.title_id)?;
+    verify_revision(service, shown, &token).await?;
+    let content = shown.content();
     let tx = service
         .db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -443,6 +523,7 @@ async fn install_verified(
     }
     tx.execute("INSERT OR REPLACE INTO installs(revision,destination,title,build,name,digest,entry) VALUES (?,?,?,?,?,?,?)",
         params![shown.revision_id,target.destination,target.title_id,shown.code.build_id,target.cheat_name,hash(content.as_bytes()),shown.entry_id]).map_err(msg)?;
+    votes::record_install(&tx, &shown.code.title_id, &shown.fingerprint())?;
     write(&content)?;
     tx.commit().map_err(msg)
 }
@@ -531,8 +612,12 @@ mod tests {
                 destination: dir.path().to_str().unwrap().into(),
                 replace: false,
             };
-            let token = "42".repeat(32);
-            install_verified(&mut service, &revision, &target, &token, |text| {
+            let failure = install_verified(&mut service, &revision, &target, |_| {
+                Err("Write failed".into())
+            })
+            .await;
+            assert_eq!(failure.unwrap_err(), "Write failed");
+            install_verified(&mut service, &revision, &target, |text| {
                 crate::cheats::write_cheat_pc(
                     &target.destination,
                     &target.title_id,
@@ -561,14 +646,9 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(digest, hash(&bytes));
-            let failure = install_verified(&mut service, &revision, &target, &token, |_| {
-                Err("Write failed".into())
-            })
-            .await;
-            assert_eq!(failure.unwrap_err(), "Write failed");
             service.base = Url::parse("http://127.0.0.1:0/").unwrap();
             assert!(
-                install_verified(&mut service, &revision, &target, &token, |_| panic!(
+                install_verified(&mut service, &revision, &target, |_| panic!(
                     "offline write"
                 ))
                 .await

@@ -243,7 +243,12 @@
     const replace = installedIndex.has(installedTupleKey(buildId, cheatName));
     const action = () => mutate('installed', async () => {
       const file = {titleId:ctx.titleId, buildId, cheatName, content:section.content};
-      await backend.installCheat(ctx.platform, ctx.settings, file, ctx.destinationId, replace);
+      if (communityEnabled && !section.custom && section.fingerprint) {
+        await community.installProvided(ctx.expectedBaseTitleId, section.entryId, section.sectionIndex, section.fingerprint,
+          {titleId:ctx.titleId, cheatName, destination:ctx.platform==='android' ? ctx.destinationId : ctx.settings.pcLoadDir, replace});
+      } else {
+        await backend.installCheat(ctx.platform, ctx.settings, file, ctx.destinationId, replace);
+      }
       if (ctx.platform === 'android') return `Installed ${cheatName} in ${ctx.folderLabel}.`;
       return `Installed ${cheatName}. Enable it in Eden when ready.`;
     });
@@ -257,12 +262,11 @@
     const ctx = context();
     const name = cheatFileName(row.name,row.buildId);
     const replace = installedIndex.has(installedTupleKey(row.buildId,name));
-    const token = community.requestToken();
     confirmation = {title:replace ? 'Replace with community cheat?' : 'Install community cheat?',
       message:`${replace ? 'Replace' : 'Install'} ${name} for Build ID ${row.buildId}. Community cheats can crash your game or damage save data. Back up your save before using this code.`,
       action:()=>mutate('installed',async()=>{
         await community.install(row,{titleId:ctx.titleId,cheatName:name,
-          destination:ctx.platform==='android' ? ctx.destinationId : ctx.settings.pcLoadDir,replace},token);
+          destination:ctx.platform==='android' ? ctx.destinationId : ctx.settings.pcLoadDir,replace});
         return `Installed ${name}.`;
       })};
   }

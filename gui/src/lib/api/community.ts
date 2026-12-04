@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { SharedCode } from '../domain/community-format.js';
 import { TERMS_VERSION } from '../domain/community-format.js';
 
-export type Revision = SharedCode & {entryId:string, revisionId:string};
+export type Revision = SharedCode & {entryId:string, revisionId:string, fingerprint?:string};
 export type ShareResult = {localRequest:string, outcome:string, status:string, reason:string, receipt?:string, entryId:string, revisionId:string};
 
 export const enabled = () => invoke<boolean>('community_enabled');
@@ -11,8 +11,11 @@ export const status = () => invoke<{notices:string[],lastSync:number|null}>('com
 export const catalog = (titleId:string) => invoke<Revision[]>('community_catalog', {titleId});
 export const share = (code:SharedCode, rights:boolean) => invoke<ShareResult>('community_share',
   {code,rights,termsVersion:TERMS_VERSION});
-export const install = (shown:Revision, target:{titleId:string,cheatName:string,destination:string,replace:boolean}, token:string) =>
-  invoke<void>('community_install',{shown,target,token});
+type InstallTarget = {titleId:string,cheatName:string,destination:string,replace:boolean};
+export const installProvided = (titleId:string, entryId:number, sectionIndex:number, fingerprint:string, target:InstallTarget) =>
+  invoke<void>('install_provided',{titleId,entryId,sectionIndex,fingerprint,target});
+export const install = (shown:Revision, target:InstallTarget) =>
+  invoke<void>('community_install',{shown,target});
 export const report = (revisionId:string, category:string, note:string, token:string) =>
   invoke<void>('community_report', {revisionId,category,note,token});
 export function requestToken() {
