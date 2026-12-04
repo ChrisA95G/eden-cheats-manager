@@ -93,6 +93,52 @@ async function install(request, db, revision) {
   return row ? json(row) : error('This revision is no longer available. Refresh the community catalog.', 410);
 }
 
+const counts = `count(*) FILTER (WHERE v.choice='up') AS up, count(*) FILTER (WHERE v.choice='down') AS down,
+  max(CASE WHEN v.token_hash=? THEN v.choice END) AS choice`;
+
+async function voter(token) {
+  if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) throw error('Invalid voting key.', 400);
+  return digest(token);
+}
+
+async function ratings(request, db, title, legacy) {
+  const key = await voter((await bodyOf(request)).token);
+  const sql = legacy
+    ? `SELECT r.revision_id AS revisionId, ${counts} FROM revisions r
+       LEFT JOIN code_ratings v ON v.title_id=r.title_id AND v.fingerprint=r.fingerprint
+       WHERE r.title_id=? AND r.status='published' GROUP BY r.revision_id`
+    : `SELECT v.fingerprint, ${counts} FROM code_ratings v WHERE title_id=? GROUP BY v.fingerprint`;
+  const {results} = await db.prepare(sql).bind(key,title).all();
+  return json(results);
+}
+
+async function registerInstall(request, db, title, fingerprint) {
+  const key = await voter((await bodyOf(request)).token);
+  await db.prepare('INSERT OR IGNORE INTO code_ratings(title_id,fingerprint,token_hash) VALUES (?,?,?)')
+    .bind(title,fingerprint,key).run();
+  return json({registered:true});
+}
+
+async function vote(request, db, title, fingerprint, revision = null) {
+  const {token, choice} = await bodyOf(request);
+  const key = await voter(token);
+  if (!['up', 'down', null].includes(choice)) return error('Invalid vote.', 400);
+  // Resolve legacy revision IDs inside the transaction so a withdrawal wins over a stale client.
+  const target = revision
+    ? db.prepare("SELECT title_id,fingerprint FROM revisions WHERE revision_id=? AND status='published'").bind(revision)
+    : db.prepare('SELECT ? AS title_id, ? AS fingerprint').bind(title,fingerprint);
+  const scope = revision
+    ? "(title_id,fingerprint) IN (SELECT title_id,fingerprint FROM revisions WHERE revision_id=? AND status='published')"
+    : 'title_id=? AND fingerprint=?';
+  const ids = revision ? [revision] : [title,fingerprint];
+  const [available, changed, totals] = await db.batch([target,
+    db.prepare(`UPDATE code_ratings SET choice=? WHERE ${scope} AND token_hash=? RETURNING fingerprint`).bind(choice,...ids,key),
+    db.prepare(`SELECT ${counts} FROM code_ratings v WHERE ${scope}`).bind(key,...ids)]);
+  if (!available.results.length) return error('This cheat is no longer available.', 410);
+  if (!changed.results.length) return error('Install this cheat through EDC to vote.', 403);
+  return json({...totals.results[0], ...(revision ? {revisionId:revision} : {fingerprint})});
+}
+
 async function report(request, env, ctx, revision) {
   const {category,note,token} = await bodyOf(request);
   if (!['damage','misleading','rights','other'].includes(category) || typeof note !== 'string' || note.length > 1000 ||
@@ -116,6 +162,18 @@ export default {
     try {
       const url = new URL(request.url);
       if (request.method === 'GET' && url.pathname === '/v1/changes') return await changes(url, env.DB);
+      const ratingsRoute = /^\/(v1|v2)\/ratings\/([0-9A-F]{16})$/.exec(url.pathname);
+      if (request.method === 'POST' && ratingsRoute) return await ratings(request, env.DB, ratingsRoute[2], ratingsRoute[1] === 'v1');
+      const voteRoute = /^\/v1\/votes\/([0-9a-f-]{36})$/.exec(url.pathname);
+      const codeRoute = /^\/v2\/(installs|votes)\/([0-9A-F]{16})\/([0-9a-f]{64})$/.exec(url.pathname);
+      if (request.method === 'POST' && (voteRoute || codeRoute)) {
+        const key = 'vote:' + (request.headers.get('CF-Connecting-IP') ?? 'local');
+        if (!(await env.WRITE_LIMITER.limit({key})).success) return error('Too many votes. Try again shortly.', 429);
+        if (voteRoute) return await vote(request, env.DB, null, null, voteRoute[1]);
+        const [,action,title,fingerprint] = codeRoute;
+        return action === 'installs' ? await registerInstall(request, env.DB, title, fingerprint)
+          : await vote(request, env.DB, title, fingerprint);
+      }
       if (request.method === 'POST' && url.pathname === '/v1/shares') {
         if (!(await env.WRITE_LIMITER.limit({key:'publish'})).success) return error('Too many submissions. Try again shortly.', 429);
         return await publish(request, env.DB);

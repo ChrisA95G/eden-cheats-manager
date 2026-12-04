@@ -26,12 +26,12 @@ test('sharing, caching, install checks, moderation and private retries', async t
   }));
   t.after(()=>worker.dispose());
   const db = await worker.getD1Database('DB');
-  for (const migration of ['0001_community.sql','0002_reports.sql','0003_report_alert_lease.sql']) {
+  for (const migration of ['0001_community.sql','0002_reports.sql','0003_report_alert_lease.sql','0004_votes.sql','0005_code_ratings.sql']) {
     const sql = await readFile(new URL('migrations/'+migration,import.meta.url),'utf8');
-    for (const statement of sql.trim().split(/;\s*(?=CREATE |$)/).filter(Boolean)) await db.prepare(statement).run();
+    for (const statement of sql.trim().split(/;\s*(?=CREATE |INSERT OR REPLACE INTO code_ratings |$)/).filter(Boolean)) await db.prepare(statement).run();
   }
-  async function send(path, data) {
-    const response = await worker.dispatchFetch('http://localhost/v1/'+path,data === undefined ? {} : {
+  async function send(path, data, version='v1') {
+    const response = await worker.dispatchFetch('http://localhost/'+version+'/'+path,data === undefined ? {} : {
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),
     });
     return {status:response.status,body:await response.json()};
@@ -70,6 +70,43 @@ test('sharing, caching, install checks, moderation and private retries', async t
     assert.equal(installText(response.body),installText(normalizeCode(withMaster)));
   }
   assert.equal((await db.prepare('SELECT count(*) AS n FROM install_requests').first()).n,1);
+  await t.test('votes belong to one installation and one published revision', async () => {
+    const revision = cached.revisionId;
+    const second = {token:token()};
+    const cast = (voter, choice, id=revision) => send('votes/'+id,{...voter,choice});
+    const read = async voter => (await send('ratings/'+original.titleId,voter)).body.find(row=>row.revisionId===revision);
+    const totals = (up,down,choice) => ({revisionId:revision,up,down,choice});
+    assert.deepEqual(await read(second),totals(0,0,null));
+    assert.equal((await cast(second,'up')).status,403);
+    assert.equal((await cast(intent,'up',anotherBuild.body.revisionId)).status,403);
+    assert.equal((await cast(intent,0)).status,400);
+    await Promise.all([cast(intent,'up'),cast(intent,'up')]);
+    assert.deepEqual(await read(intent),totals(1,0,'up'));
+    assert.deepEqual(await read(second),totals(1,0,null));
+    assert.equal((await share(withMaster)).body.revisionId,revision);
+    await send('install/'+revision,second);
+    assert.deepEqual((await cast(second,'down')).body,totals(1,1,'down'));
+    assert.deepEqual((await cast(intent,'down')).body,totals(0,2,'down'));
+    for (let i=0;i<2;i++) assert.deepEqual((await cast(intent,null)).body,totals(0,1,null));
+    assert.deepEqual(await read(second),totals(0,1,'down'));
+    const fingerprint = await db.prepare('SELECT fingerprint FROM revisions WHERE revision_id=?').bind(revision).first('fingerprint');
+    const code = original.titleId+'/'+fingerprint;
+    const installer = {token:token()};
+    const providedVote = choice => send('votes/'+code,{...installer,choice},'v2');
+    assert.equal((await providedVote('up')).status,403);
+    await send('installs/'+code,installer,'v2');
+    assert.equal((await providedVote('up')).body.up,1);
+    assert.deepEqual(await read(second),totals(1,1,'down'));
+    const publicRows = (await send('ratings/'+original.titleId,installer,'v2')).body;
+    assert.deepEqual(publicRows.find(r=>r.fingerprint===fingerprint),{fingerprint,up:1,down:1,choice:'up'});
+    await send('installs/'+code,installer,'v2');
+    assert.deepEqual((await cast(installer,'down')).body,totals(0,2,'down'));
+    assert.equal((await providedVote(null)).body.down,1);
+    const standalone = original.titleId+'/'+ 'a'.repeat(64);
+    await send('installs/'+standalone,installer,'v2');
+    assert.equal((await send('votes/'+standalone,{...installer,choice:'up'},'v2')).body.up,1);
+    assert.equal((await send('changes?after='+feed.at(-1).seq)).body.length,0);
+  });
   const report={token:token(),category:'damage',note:'Game closed unexpectedly.'};
   for(let i=0;i<2;i++) assert.equal((await send('reports/'+created.revisionId,report)).status,201);
   assert.equal((await db.prepare('SELECT count(*) AS n FROM reports WHERE alerted_at IS NULL').first()).n,1);
@@ -109,6 +146,8 @@ test('sharing, caching, install checks, moderation and private retries', async t
     assert.equal(resubmission.body.outcome,status);
     assert(!('receipt' in resubmission.body));
     assert.equal((await send('install/'+created.revisionId,{token:token()})).status,410);
+    assert.equal((await send('votes/'+created.revisionId,{...intent,choice:'up'})).status,410);
+    assert(!(await send('ratings/'+original.titleId,intent)).body.some(row=>row.revisionId===created.revisionId));
     const replay=await share(winner);
     assert.equal(replay.body.receipt,created.receipt);
     assert.equal(replay.body.status,status);
