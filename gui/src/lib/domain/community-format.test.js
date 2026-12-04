@@ -1,8 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeCode, installText } from './community-format.js';
+import { normalizeCode, installText, voteSummary } from './community-format.js';
 
 const section = {titleId:'0100000000000000',buildId:'0000abcdef123456',name:'Focus',code:'[Focus]\r\n04000000  00000000  0000000a',masterCode:null};
+
+test('catalog summaries distinguish unrated cheats from unavailable counts', () => {
+  assert.equal(voteSummary(undefined), '');
+  assert.equal(voteSummary({up:0, down:0}), 'No votes yet');
+  assert.equal(voteSummary({up:1, down:0}), '1 player says it works');
+  assert.equal(voteSummary({up:0, down:1}), '1 player says it doesn’t work');
+  assert.equal(voteSummary({up:1, down:1}), '1 of 2 says it works');
+  assert.equal(voteSummary({up:0, down:3}), '0 of 3 say it works');
+  assert.equal(voteSummary({up:12, down:2}), '12 of 14 say it works');
+});
 
 test('preview agrees with the canonical standalone and master-dependent files', () => {
   const ordinary = normalizeCode(section);

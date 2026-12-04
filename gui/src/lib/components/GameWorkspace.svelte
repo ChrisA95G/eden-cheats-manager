@@ -7,7 +7,7 @@
   import { installedVersions } from '../domain/library-preferences.js';
   import { createRequestRevisions } from '../domain/request-revisions.js';
   import * as community from '../api/community';
-  import { installText } from '../domain/community-format.js';
+  import { installText, voteSummary } from '../domain/community-format.js';
   import CommunityReport from './CommunityReport.svelte';
   import CommunityShare from './CommunityShare.svelte';
   import CommunityVotes from './CommunityVotes.svelte';
@@ -121,7 +121,7 @@
     const title = catalogTitle;
     const generation = ratingsVersion;
     const sync = communityVersion;
-    if (!communityEnabled || !title || !hasInstalledVotes) return;
+    if (!communityEnabled || !title || !(hasVotes || hasInstalledVotes)) return;
     let current = true;
     community.ratings(title).then(rows => {
       if (!current) return;
@@ -168,6 +168,7 @@
     : 'No build detected. Showing all builds.');
   let visibleGroups = $derived(chosenBuild ? sharedGroups.filter(group => group.buildId === chosenBuild) : sharedGroups);
 
+  let hasVotes = $derived(visibleGroups.some(group => group.community.length || group.sections.some(row => row.fingerprint)));
   let hasInstalledVotes = $derived(installed.some(file => file.sections?.length));
   let ratingsReady = $derived(communityEnabled && ratingsTitle === catalogTitle && !ratingsError);
   let showInstalledVotes = $derived(ratingsReady && !installedError);
@@ -485,6 +486,7 @@
           {#if catalogError}<p class="error" role="alert">{catalogError}</p>{/if}
           {#if catalogLoading || working}<div class="md-progress" role="progressbar" aria-label={working ? 'Saving changes' : 'Loading cheat catalog'}></div>{/if}
           {#if communityEnabled && (communityError || sharedReadError)}<p class="support" role="status">{lastCommunitySync ? 'Community catalog last synced '+new Date(lastCommunitySync*1000).toLocaleString()+'.' : 'Community catalog has not synced yet.'} {communityError || sharedReadError}</p>{/if}
+          {#if hasVotes && communityEnabled}{@render ratingsStatus()}{/if}
           {#each visibleGroups as group (group.buildId)}
             {@const cheats = sortBuildCheats(group.sections, group.community, sortOrder)}
             {@const customCount = group.sections.filter(section => section.custom).length}
@@ -495,23 +497,34 @@
               {#if group.credits && !mixedSources}<p class="support">Credits: {group.credits}</p>{/if}
               {#each cheats as row, index ('revisionId' in row ? row.revisionId : sectionActionKey(row.entryId, row.sectionIndex))}
                 {@const present = installedIndex.has(installedTupleKey(group.buildId,cheatFileName(row.name,group.buildId)))}
+                {@const rating = ratingsReady && row.fingerprint ? ratings[row.fingerprint] ?? {up:0, down:0} : undefined}
                 {#if firstCount && index === 0}
                   <h3>{sortOrder === 'custom' ? 'My cheats' : 'Community cheats'}</h3>
                 {:else if firstCount && index === firstCount}
                   <h3>Other cheats</h3>
                 {/if}
-                <div class="cheat-row">
+                <div class="cheat-row" class:rated-row={!!rating}>
+                  <details id={'revisionId' in row ? 'community-'+row.entryId : undefined}>
+                    <summary><Icon name="expand" size={20} /><span>{row.name}{'custom' in row && row.custom ? ' · Custom' : ''}
+                      {#if 'revisionId' in row}<small>Community submission{row.masterCode ? ' · Includes required master code' : ''}</small>{/if}
+                    </span></summary>
+                    {#if 'credits' in row && mixedSources && row.credits}<small>Credits: {row.credits}</small>{/if}
+                    <pre>{'revisionId' in row ? installText(row) : row.content}</pre>
+                  </details>
                   {#if 'revisionId' in row}
-                    <details id={'community-'+row.entryId}><summary>{row.name}<small>Community submission{row.masterCode ? ' · Includes required master code' : ''}</small></summary><pre>{installText(row)}</pre></details>
-                    <button class="md-button md-button--text" onclick={()=>reporting=row}>Report code</button>
-                    <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>installShared(row)}>{present ? 'Replace file' : 'Install'}</button>
-                  {:else}
-                    <details><summary><Icon name="expand" size={20} /><span>{row.name}{row.custom ? ' · Custom' : ''}</span></summary>
-                      {#if mixedSources && row.credits}<small>Credits: {row.credits}</small>{/if}
-                      <pre>{row.content}</pre></details>
-                    {#if communityEnabled && row.custom}<button class="md-button md-button--text" onclick={()=>shareForm={section:row,buildId:group.buildId}}>Share with the community</button>{/if}
-                    <button class="md-button md-button--text" disabled={!canInstall || fileActionsBusy} onclick={()=>install(group.buildId,row)}>{present ? 'Replace file' : 'Install'}</button>
+                    <button class="md-button md-button--text cheat-secondary" onclick={()=>reporting=row}>Report code</button>
+                  {:else if communityEnabled && row.custom}
+                    <button class="md-button md-button--text cheat-secondary" onclick={()=>shareForm={section:row,buildId:group.buildId}}>Share with the community</button>
                   {/if}
+                  {#if rating}
+                    {@const total = rating.up + rating.down}
+                    <span class="catalog-rating" class:unrated={!total}>
+                      <span class="rating-bar" aria-hidden="true" style:--up-share={total ? `${100 * rating.up / total}%` : undefined}></span>
+                      {voteSummary(rating)}
+                    </span>
+                  {/if}
+                  <button class="md-button md-button--text cheat-install" disabled={!canInstall || fileActionsBusy}
+                    onclick={()=>'revisionId' in row ? installShared(row) : install(group.buildId,row)}>{present ? 'Replace file' : 'Install'}</button>
                 </div>
               {/each}
               {#each group.customEntries as entry (entry.entryId)}
@@ -638,6 +651,18 @@
   .game-options { position:absolute; z-index:3; right:0; top:100%; display:grid; gap:4px; width:min(320px,calc(100vw - 32px)); max-height:calc(100vh - 160px); max-height:calc(100dvh - 160px); overflow:auto; padding:12px; border-radius:12px; background:var(--md-sys-color-surface-container-high); box-shadow:var(--md-sys-elevation-level-3); }
   .game-options > button { justify-content:flex-start; border-radius:4px; color:var(--md-sys-color-on-surface); white-space:normal; text-align:start; }
   .file-row, .cheat-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 0; border-bottom:1px solid var(--md-sys-color-outline-variant); } .file-row > div,.file-row > details,.cheat-row > details { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .cheat-row { flex-wrap:wrap; row-gap:0; }
+  .cheat-row > details { flex-basis:160px; }
+  .cheat-install { inline-size:6rem; padding-inline:8px; }
+  .rated-row { display:grid; grid-template-columns:minmax(0,1fr) auto 14.25rem 6rem; grid-template-areas:"name secondary rating install"; }
+  .rated-row > details { grid-area:name; }
+  .rated-row > .cheat-secondary { grid-area:secondary; justify-self:start; }
+  .rated-row > .cheat-install { grid-area:install; }
+  .catalog-rating { grid-area:rating; display:flex; align-items:center; gap:8px; font:var(--md-sys-typescale-label-large); font-variant-numeric:tabular-nums; }
+  .rating-bar { flex:0 0 3rem; height:7px; border-radius:4px;
+    background:linear-gradient(to right, rgb(var(--edc-vote-up-rgb)) var(--up-share), rgb(var(--edc-vote-down-rgb)) var(--up-share)); }
+  .unrated { color:var(--md-sys-color-on-surface-variant); }
+  .unrated .rating-bar { background:var(--md-sys-color-outline-variant); }
   .vote-row { margin-inline-start:auto; }
   .installed-file { border-bottom:1px solid var(--md-sys-color-outline-variant); }
   .installed-file:last-child, .installed-file .file-row { border-bottom:0; }
@@ -645,7 +670,7 @@
   .installed-code { display:flex; align-items:center; gap:8px; padding-inline-start:16px; }
   .installed-code > span { min-width:0; overflow-wrap:anywhere; }
   .votes-heading { margin:12px 0 0; text-align:end; font:var(--md-sys-typescale-label-medium); color:var(--md-sys-color-on-surface-variant); }
-  .build-group { margin-top:12px; padding:0 16px; border-radius:var(--md-sys-shape-corner-medium); background:var(--md-sys-color-surface-container-low); }
+  .build-group { container:cheats / inline-size; margin-top:12px; padding:0 16px; border-radius:var(--md-sys-shape-corner-medium); background:var(--md-sys-color-surface-container-low); }
   .build-group[open] { padding-bottom:8px; }
   .build-group h3 { margin:12px 0 0; font:var(--md-sys-typescale-title-small); }
   summary { cursor:pointer; min-height:48px; align-content:center; overflow-wrap:anywhere; list-style:none; }
@@ -662,6 +687,12 @@
   .empty p { max-width:320px; font:var(--md-sys-typescale-body-medium); }
   .error { padding:12px; margin-block:8px; overflow-wrap:anywhere; border-radius:8px; color:var(--md-sys-color-on-error-container); background:var(--md-sys-color-error-container); }
   form { display:grid; gap:16px; }
+  @container cheats (max-width:40rem) {
+    .rated-row { grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"name install" "rating rating"; }
+    .rated-row:has(.cheat-secondary) { grid-template-areas:"name name" "rating rating" "secondary install"; }
+    .rated-row > .cheat-secondary { max-inline-size:100%; white-space:normal; }
+    .catalog-rating { margin-inline-start:28px; }
+  }
   @media (min-width:900px) and (min-height:600px) { .back-control { display:none; } }
   @media (max-width:599px), (max-height:599px) {
     .app-bar { gap:12px; padding:12px max(16px,env(safe-area-inset-right)) 12px max(8px,env(safe-area-inset-left)); padding-top:max(12px,env(safe-area-inset-top)); }

@@ -2,6 +2,15 @@
 export const TERMS_VERSION = '1';
 export const RIGHTS_CONFIRMATION = 'I have the right to share this cheat and any included master code, and I agree to the sharing terms.';
 
+/** @param {{up:number, down:number} | undefined} rating */
+export function voteSummary(rating) {
+  if (!rating) return '';
+  const total = rating.up + rating.down;
+  if (!total) return 'No votes yet';
+  if (total === 1) return rating.up ? '1 player says it works' : '1 player says it doesn’t work';
+  return `${rating.up} of ${total} ${rating.up === 1 ? 'says' : 'say'} it works`;
+}
+
 // Encodings follow the Atmosphère cheat VM specification:
 // https://github.com/Atmosphere-NX/Atmosphere/blob/master/docs/features/cheats.md#cheat-code-format
 /** @param {string} first @returns {number} Expected 32-bit words in one instruction. */
