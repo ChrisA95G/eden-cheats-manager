@@ -120,23 +120,23 @@ fn installation_mapping_preserves_the_installer_and_architecture() {
 }
 
 #[test]
-fn each_target_selects_its_own_file_from_a_mixed_release() {
+fn stable_and_beta_installations_select_their_own_file_from_a_mixed_release() {
     let files = [
         (UpdateTarget::Android, "eden-cheats-manager.apk"),
         (
             UpdateTarget::WindowsNsis,
-            "Eden.Cheats.Manager_0.2.1_x64-setup.exe",
+            "Eden.Cheats.Manager_0.3.0_x64-setup.exe",
         ),
         (
             UpdateTarget::WindowsMsi,
-            "Eden.Cheats.Manager_0.2.1_x64_en-US.msi",
+            "Eden.Cheats.Manager_0.3.0_x64_en-US.msi",
         ),
         (
             UpdateTarget::LinuxAppImage,
-            "Eden.Cheats.Manager_0.2.1_amd64.AppImage",
+            "Eden.Cheats.Manager_0.3.0_amd64.AppImage",
         ),
     ];
-    let mut data = release("v0.2.1");
+    let mut data = release("v0.3.0");
     data["assets"] = json!(files
         .iter()
         .map(|(_, name)| json!({
@@ -148,20 +148,18 @@ fn each_target_selects_its_own_file_from_a_mixed_release() {
         .as_array_mut()
         .unwrap()
         .push(json!({"name":"SHA256SUMS","state":"uploaded","size":409}));
-    for (target, name) in files {
-        let update = select_release(
-            &serde_json::to_vec(&data).unwrap(),
-            &Version::new(0, 2, 0),
-            target,
-        )
-        .unwrap()
-        .unwrap();
-        let download = serde_json::to_value(update).unwrap()["download"].clone();
-        assert_eq!(
-            download,
-            json!({"name": name, "size": 12345,
-            "url": format!("{RELEASES_URL}/download/v0.2.1/{name}")})
-        );
+    let data = serde_json::to_vec(&data).unwrap();
+    for current in ["0.2.3", "0.3.0-beta.4"] {
+        let current = Version::parse(current).unwrap();
+        for (target, name) in files {
+            let update = select_release(&data, &current, target).unwrap().unwrap();
+            let download = serde_json::to_value(update).unwrap()["download"].clone();
+            assert_eq!(
+                download,
+                json!({"name": name, "size": 12345,
+                "url": format!("{RELEASES_URL}/download/v0.3.0/{name}")})
+            );
+        }
     }
 }
 
@@ -319,9 +317,11 @@ fn beta_opt_in_selects_the_highest_eligible_version_across_pages() {
 
 #[test]
 fn beta_testers_get_the_final_stable_release_and_never_a_downgrade() {
-    let releases = json!([prerelease("v0.3.0-beta.2"), release("v0.3.0")]).to_string();
+    let releases = json!([prerelease("v0.3.0-beta.4"), release("v0.3.0")]).to_string();
     let check = |current| fetch_pages(vec![(200, releases.clone())], current, true).unwrap();
-    assert_eq!(check("0.3.0-beta.1").unwrap().version, "0.3.0");
+    for current in ["0.2.3", "0.3.0-beta.1", "0.3.0-beta.4"] {
+        assert_eq!(check(current).unwrap().version, "0.3.0");
+    }
     assert!(check("0.3.0").is_none());
     assert!(check("0.4.0-beta.1").is_none());
     assert!(select(prerelease("v0.3.0-beta.2"), "0.2.3")

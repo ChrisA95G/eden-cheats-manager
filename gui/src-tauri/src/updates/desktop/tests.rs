@@ -108,11 +108,29 @@ impl Drop for Server {
 
 #[test]
 fn desktop_updates_verify_before_installing_and_allow_retry_after_failure() {
+    check_updates("0.2.3", &["success"]);
+    check_updates(
+        "0.3.0-beta.4",
+        &[
+            "version changed",
+            "different installer",
+            "no update",
+            "altered bytes",
+            "invalid signature",
+            "wrong size",
+            "download failed",
+            "success",
+            "stable return",
+        ],
+    );
+}
+
+fn check_updates(current: &str, cases: &[&str]) {
     let app = mock_builder()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .build({
             let mut context = mock_context(noop_assets());
-            context.package_info_mut().version = "0.3.0-beta.1".parse().unwrap();
+            context.package_info_mut().version = current.parse().unwrap();
             context
                 .config_mut()
                 .plugins
@@ -121,17 +139,7 @@ fn desktop_updates_verify_before_installing_and_allow_retry_after_failure() {
             context
         })
         .unwrap();
-    for case in [
-        "version changed",
-        "different installer",
-        "no update",
-        "altered bytes",
-        "invalid signature",
-        "wrong size",
-        "download failed",
-        "success",
-        "stable return",
-    ] {
+    for &case in cases {
         let server = Server::new(case);
         let directory = tempfile::Builder::new()
             .prefix("codex-install-test-")
