@@ -72,6 +72,16 @@ export async function saveSettings(settings) {
   await invoke('save_settings', { settings });
 }
 
+/** @returns {Promise<boolean>} */
+export function feedbackEnabled() {
+  return invoke('feedback_enabled');
+}
+
+/** @param {string} message @returns {Promise<void>} */
+export function sendFeedback(message) {
+  return invoke('send_feedback', { message });
+}
+
 /** @param {boolean} [returnToStable] @returns {Promise<import('./types.js').AppUpdateCheck>} */
 export function checkAppUpdate(returnToStable = false) {
   return invoke('check_app_update', { returnToStable });
@@ -115,13 +125,14 @@ export async function getEdenLoadAccessStatus() {
   );
 }
 
-export async function selectEdenLoadDirectory() {
-  await invoke('select_eden_load_directory');
+/** Open the Android folder picker for the cheat install folder. */
+export async function selectCheatInstallFolder() {
+  await invoke('select_cheat_install_folder');
 }
 
-/** @returns {Promise<string>} */
-export async function testEdenLoadDirectory() {
-  return /** @type {string} */ (await invoke('test_eden_load_directory'));
+/** @param {string} destinationId @returns {Promise<string>} */
+export async function testEdenLoadDirectory(destinationId) {
+  return /** @type {string} */ (await invoke('test_eden_load_directory', { destinationId }));
 }
 
 /** @returns {Promise<PackageDiscoveryStatus>} */
@@ -184,8 +195,8 @@ export async function pickGamePackageFile() {
   return /** @type {string | null} */ (await openDialog({
     directory: false,
     multiple: false,
-    title: 'Select an NSP or XCI package',
-    filters: [{ name: 'Nintendo Switch package', extensions: ['nsp', 'xci'] }],
+    title: 'Select a game package',
+    filters: [{ name: 'Game package (NSP, XCI, NSZ, XCZ)', extensions: ['nsp', 'xci', 'nsz', 'xcz'] }],
   }));
 }
 
@@ -232,26 +243,28 @@ export async function revealAppLog(platform) {
   return true;
 }
 
-/** @param {string} titleId @returns {Promise<GameInfo>} */
-export async function searchCheats(titleId) {
-  return /** @type {GameInfo} */ (await invoke('search_cheats', { titleId }));
+/** @param {string} titleId @param {string} [baseTitleId] @returns {Promise<GameInfo>} */
+export async function searchCheats(titleId, baseTitleId) {
+  return /** @type {GameInfo} */ (await invoke('search_cheats', { titleId, baseTitleId }));
 }
 
 /**
  * @param {Platform} platform
  * @param {AppSettings} settings
  * @param {string} titleId
+ * @param {string} destinationId
+ * @param {string} [baseTitleId]
  * @returns {Promise<InstalledCheat[]>}
  */
-export async function listInstalledCheats(platform, settings, titleId) {
+export async function listInstalledCheats(platform, settings, titleId, destinationId, baseTitleId) {
   const command = platformCommand(
     platform,
     'list_installed_cheats_android_native',
     'list_installed_cheats_pc',
   );
   const args = platform === 'android'
-    ? { titleId }
-    : { loadDir: settings.pcLoadDir, titleId };
+    ? { titleId, destinationId, baseTitleId }
+    : { loadDir: settings.pcLoadDir, titleId, baseTitleId };
   return /** @type {InstalledCheat[]} */ (await invoke(command, args));
 }
 
@@ -259,15 +272,17 @@ export async function listInstalledCheats(platform, settings, titleId) {
  * @param {Platform} platform
  * @param {AppSettings} settings
  * @param {{ titleId: string, cheatName: string, buildId: string, content: string }} cheat
+ * @param {string} destinationId
+ * @param {boolean} replace
  */
-export async function installCheat(platform, settings, cheat) {
+export async function installCheat(platform, settings, cheat, destinationId, replace) {
   const command = platformCommand(
     platform,
     'install_cheat_android_native',
     'install_cheat_pc',
   );
   const args = platform === 'android'
-    ? cheat
+    ? { ...cheat, destinationId, replace }
     : { loadDir: settings.pcLoadDir, ...cheat };
   await invoke(command, args);
 }
@@ -276,15 +291,16 @@ export async function installCheat(platform, settings, cheat) {
  * @param {Platform} platform
  * @param {AppSettings} settings
  * @param {{ titleId: string, cheatName: string, buildId: string }} cheat
+ * @param {string} destinationId
  */
-export async function deleteInstalledCheat(platform, settings, cheat) {
+export async function deleteInstalledCheat(platform, settings, cheat, destinationId) {
   const command = platformCommand(
     platform,
     'delete_cheat_android_native',
     'delete_cheat_pc',
   );
   const args = platform === 'android'
-    ? cheat
+    ? { ...cheat, destinationId }
     : { loadDir: settings.pcLoadDir, ...cheat };
   await invoke(command, args);
 }

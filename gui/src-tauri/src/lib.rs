@@ -1,7 +1,11 @@
 mod android_native;
+mod cheat_identity;
 mod cheats;
 mod cheatslips;
+mod community;
 mod db;
+mod endpoints;
+mod feedback;
 mod games;
 mod managed_library;
 mod package_library;
@@ -78,6 +82,19 @@ pub fn run() {
             settings::detect_pc_load_dir,
             settings::get_app_log_path,
             settings::get_platform,
+            community::community_enabled,
+            community::community_share,
+            community::community_ack_share,
+            community::community_catalog,
+            community::community_sync,
+            community::community_install,
+            community::install_provided,
+            community::community_status,
+            community::community_report,
+            community::votes::community_ratings,
+            community::votes::community_vote,
+            feedback::feedback_enabled,
+            feedback::send_feedback,
             // local cheats lookup + custom cheats
             cheatslips::search_cheats,
             cheatslips::save_custom_cheat,
@@ -99,7 +116,7 @@ pub fn run() {
             package_library_pc::discover_package_metadata_for_title_pc,
             // android native (SAF — no ADB)
             android_native::get_eden_load_access_status,
-            android_native::select_eden_load_directory,
+            android_native::select_cheat_install_folder,
             android_native::test_eden_load_directory,
             android_native::get_package_discovery_status,
             android_native::select_prod_keys_document,

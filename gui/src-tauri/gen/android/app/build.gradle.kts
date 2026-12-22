@@ -18,6 +18,8 @@ android {
     namespace = "dev.eden.cheats_manager"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
+        manifestPlaceholders["activityLabel"] = "@string/main_activity_title"
         applicationId = "dev.eden.cheats_manager"
         minSdk = 24
         targetSdk = 36
@@ -26,6 +28,10 @@ android {
     }
     buildTypes {
         getByName("debug") {
+            if (providers.gradleProperty("edcCommunityTest").orNull == "true") {
+                manifestPlaceholders["appLabel"] = "EDC Community Beta"
+                manifestPlaceholders["activityLabel"] = "EDC Community Beta"
+            }
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true

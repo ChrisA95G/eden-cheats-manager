@@ -1,5 +1,7 @@
 <script>
   import Icon from './ui/Icon.svelte';
+  import { favoriteGames } from '../domain/library-preferences.js';
+  import { normalizeTitleId } from '../domain/library.js';
 
   /** @typedef {import('../api/types.js').GameGroup} GameGroup */
   /** @typedef {import('../api/types.js').TitleEntry} TitleEntry */
@@ -9,6 +11,7 @@
    * @typedef {Object} Props
    * @property {GameGroup[]} games
    * @property {RefreshPhase} refreshPhase
+   * @property {string} presenceLocation
    * @property {import('../api/types.js').ManagedPackageLibrary|null} packageLibrary
    * @property {string} refreshError
    * @property {string} selectedTitleId
@@ -21,6 +24,7 @@
   let {
     games,
     refreshPhase,
+    presenceLocation,
     packageLibrary,
     refreshError,
     selectedTitleId,
@@ -57,9 +61,12 @@
   }
 
   let normalizedQuery = $derived(query.trim().toLowerCase());
-  let filteredGames = $derived.by(() => normalizedQuery
-    ? games.filter((group) => groupMatches(group, normalizedQuery))
-    : games);
+  let filteredGames = $derived.by(() => {
+    const matches = normalizedQuery ? games.filter(group => groupMatches(group, normalizedQuery)) : games;
+    const favorites = $favoriteGames;
+    return [...matches].sort((a, b) =>
+      Number(favorites.has(normalizeTitleId(b.baseTitleId))) - Number(favorites.has(normalizeTitleId(a.baseTitleId))));
+  });
   let refreshing = $derived(refreshPhase === 'loading');
   let needsSetup = $derived(packageLibrary?.state === 'notConfigured');
   let libraryError = $derived(refreshError || (packageLibrary?.state === 'error' ? packageLibrary.message : '')
@@ -136,9 +143,9 @@
       <div class="empty-state" role="status">
         <span class="empty-icon" aria-hidden="true"><Icon name="game" size={32} /></span>
         <h2>{needsSetup ? 'Connect your game library' : libraryError ? 'Unable to load game library' : 'No games found'}</h2>
-        <p>{needsSetup ? 'Select prod.keys and the folder containing your NSP/XCI games in Settings.'
+        <p>{needsSetup ? 'Select prod.keys and the folder containing your games in Settings.'
           : libraryError ? 'Check your package folder and prod.keys, then try again.'
-          : 'Add base games or updates to your NSP/XCI folder, then refresh. DLC is not listed.'}</p>
+          : 'Add base games or updates to your game folder, then refresh. DLC is not listed.'}</p>
         <button type="button" class="md-button md-button--tonal" onclick={onsettings}>Open Settings</button>
         {#if !needsSetup}
         <button type="button" class="md-button md-button--tonal" onclick={onrefresh}>
@@ -158,9 +165,11 @@
       </div>
     {:else}
       <div class="game-grid" role="list" aria-label="Games">
-        {#each filteredGames as group}
-          <article class="game-card" role="listitem">
-            <button type="button" class="game-card__header md-list-item"
+        {#each filteredGames as group (group.baseTitleId)}
+          {@const titleId = normalizeTitleId(group.baseTitleId)}
+          {@const favorite = $favoriteGames.has(titleId)}
+          <article class="game-card md-list-item" class:selected={selectedTitleId === group.baseTitleId} role="listitem">
+            <button type="button" class="game-card__header"
               data-title-id={group.baseTitleId}
               aria-current={selectedTitleId === group.baseTitleId ? 'true' : undefined}
               onclick={() => onselect(group.baseTitleId)}>
@@ -175,14 +184,18 @@
               <div class="game-heading">
                 <h2>{group.baseName || group.baseTitleId}</h2>
                 <code>{group.baseTitleId}</code>
-                {#if group.baseInstalled || group.updates.some(entry => entry.installed)}
-                  <span class="installed-label"><Icon name="check" size={20} /> Present in Eden</span>
-                {:else}
-                  <span class="absent-label">Not present in Eden</span>
+                {#if presenceLocation && (group.baseInstalled || group.updates.some(entry => entry.installed))}
+                  <span class="installed-label"><Icon name="check" size={20} /> Present in {presenceLocation}</span>
+                {:else if presenceLocation}
+                  <span class="absent-label">Not present in {presenceLocation}</span>
                 {/if}
               </div>
             </button>
-
+            <button type="button" class="md-icon-button favorite" aria-pressed={favorite}
+              aria-label={`Favorite ${group.baseName || titleId}`} title={favorite ? 'Remove from favorites' : 'Add to favorites'}
+              onclick={() => favoriteGames.save(titleId, favorite ? null : '1')}>
+              <span aria-hidden="true">{favorite ? '★' : '☆'}</span>
+            </button>
           </article>
         {/each}
       </div>
@@ -346,24 +359,36 @@
   }
 
   .game-card {
+    display: flex;
+    align-items: center;
     min-width: 0;
+    gap: 0;
+    padding: 0;
     overflow: hidden;
     border-radius: var(--md-sys-shape-corner-medium);
+    background: var(--md-sys-color-surface-container-low);
   }
+
+  .game-card.selected {
+    color: var(--md-sys-color-on-secondary-container);
+    background: var(--md-sys-color-secondary-container);
+  }
+  .favorite { margin-inline-end: 4px; font-size: 24px; }
+  .favorite[aria-pressed="true"] { color: var(--md-sys-color-primary); }
+  .favorite::before { content: none; }
 
   .game-card__header {
     display: flex;
+    flex: 1;
     min-width: 0;
     align-items: center;
     gap: 1rem;
     padding: 1rem;
     height: 100%;
-    background: var(--md-sys-color-surface-container-low);
-  }
-
-  .game-card__header[aria-current="true"] {
-    color: var(--md-sys-color-on-secondary-container);
-    background: var(--md-sys-color-secondary-container);
+    color: inherit;
+    background: transparent;
+    border: 0;
+    text-align: start;
   }
 
   .game-card__header:focus-visible { outline-offset: -2px; border-radius: inherit; }

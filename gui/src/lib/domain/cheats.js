@@ -56,6 +56,7 @@ export function cheatFileName(sectionName, buildId) {
  * @property {number} entryId
  * @property {number} sectionIndex
  * @property {boolean} custom
+ * @property {string|null} [fingerprint]
  * @property {string} credits
  */
 
@@ -92,7 +93,8 @@ export function groupCheatEntries(entries) {
       group.customEntries.push({ entryId: entry.id, content: entry.content });
     }
 
-    parseCheatSections(entry.content).forEach((section, sectionIndex) => {
+    const sections = entry.sections ?? parseCheatSections(entry.content);
+    sections.forEach((section, sectionIndex) => {
       group.sections.push({
         ...section,
         entryId: entry.id,
@@ -104,6 +106,33 @@ export function groupCheatEntries(entries) {
   }
 
   return [...groups.values()];
+}
+
+export const cheatSortOptions = /** @type {const} */ ([
+  { value: 'custom', label: 'Added cheats first' },
+  { value: 'community', label: 'Community cheats first' },
+  { value: 'name', label: 'Name (A–Z)' },
+]);
+
+/** @param {string|null} value */
+export function cheatSortOrder(value) {
+  return cheatSortOptions.find(option => option.value === value)?.value ?? 'custom';
+}
+
+const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+/**
+ * @param {CheatSection[]} sections
+ * @param {import('../api/community').Revision[]} community
+ * @param {ReturnType<typeof cheatSortOrder>} order
+ */
+export function sortBuildCheats(sections, community, order) {
+  if (order === 'community') return [...community, ...sections];
+  if (order === 'name') {
+    return [...sections, ...community].sort((a, b) => byName.compare(a.name, b.name));
+  }
+  return [...sections.filter(section => section.custom),
+    ...sections.filter(section => !section.custom), ...community];
 }
 
 /** @param {string} buildId @param {string} cheatName */

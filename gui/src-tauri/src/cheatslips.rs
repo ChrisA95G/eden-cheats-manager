@@ -20,6 +20,8 @@ pub struct CheatEntry {
     pub description: String,
     #[serde(default)]
     pub custom: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sections: Option<Vec<crate::cheat_identity::Section>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,7 +38,7 @@ pub struct GameInfo {
 
 /// Extract cheats.db from the embedded bytes to app_data_dir on first run (or if
 /// the cached copy is corrupt/missing). Also runs schema migrations. Returns the path.
-fn ensure_cheats_db(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn ensure_cheats_db(app: &AppHandle) -> Result<PathBuf, String> {
     let data_dir = app
         .path()
         .app_data_dir()
@@ -142,7 +144,11 @@ fn build_description(content: &str, build_id: &str) -> String {
 
 /// Look up all cheats (bundled + custom) for a given title_id from cheats.db.
 #[tauri::command]
-pub fn search_cheats(app: AppHandle, title_id: String) -> Result<GameInfo, String> {
+pub fn search_cheats(
+    app: AppHandle,
+    title_id: String,
+    base_title_id: Option<String>,
+) -> Result<GameInfo, String> {
     let db_state = app.state::<crate::db::DbState>();
 
     // Get game name + image from titles.db
@@ -198,6 +204,12 @@ pub fn search_cheats(app: AppHandle, title_id: String) -> Result<GameInfo, Strin
         .filter_map(|r| r.ok())
         .map(|(id, build_id, content, credits, custom)| {
             let description = build_description(&content, &build_id);
+            let base = base_title_id.as_deref().unwrap_or(&title_id);
+            let sections = if custom == 0 {
+                crate::cheat_identity::provided_sections(base, &build_id, &content)
+            } else {
+                crate::cheat_identity::custom_sections(base, &build_id, &content)
+            };
             CheatEntry {
                 id: id as u64,
                 build_id,
@@ -205,6 +217,7 @@ pub fn search_cheats(app: AppHandle, title_id: String) -> Result<GameInfo, Strin
                 credits,
                 description,
                 custom: custom != 0,
+                sections: Some(sections),
             }
         })
         .collect();
@@ -261,6 +274,7 @@ pub fn save_custom_cheat(
         credits: String::new(),
         description,
         custom: true,
+        sections: None,
     })
 }
 

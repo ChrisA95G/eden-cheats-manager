@@ -1,9 +1,17 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import * as backend from '../api/backend.js';
-  import { cheatFileName, createInstalledIndex, groupCheatEntries, installedTupleKey } from '../domain/cheats.js';
-  import { candidateKey, fallbackCandidate, gameCheatTarget, libraryCandidatesForGame, reconcileCandidate } from '../domain/library.js';
+  import { cheatFileName, cheatSortOptions, cheatSortOrder, createInstalledIndex, groupCheatEntries,
+    installedTupleKey, parseCheatSections, sectionActionKey, sortBuildCheats } from '../domain/cheats.js';
+  import { ALL_BUILDS, fallbackCandidate, gameCheatTarget, gameVersionSelection, libraryCandidatesForGame, normalizeTitleId } from '../domain/library.js';
+  import { installedVersions } from '../domain/library-preferences.js';
   import { createRequestRevisions } from '../domain/request-revisions.js';
+  import * as community from '../api/community';
+  import { installText, voteSummary } from '../domain/community-format.js';
+  import CommunityReport from './CommunityReport.svelte';
+  import CommunityShare from './CommunityShare.svelte';
+  import CommunityVotes from './CommunityVotes.svelte';
+  import { tick } from 'svelte';
   import Icon from './ui/Icon.svelte';
   import Dialog from './ui/Dialog.svelte';
 
@@ -13,20 +21,33 @@
   /** @type {{game: import('../api/types.js').GameGroup|null, platform: import('../api/types.js').Platform,
    * settings: AppSettings, packageLibrary: import('../api/types.js').ManagedPackageLibrary|null,
    * androidPackageStatus: import('../api/types.js').PackageDiscoveryStatus|null,
+   * installMode: import('../api/types.js').InstallMode, installFolderLabel: string,
+   * lastCommunitySync:number|null, communityEnabled:boolean, communityVersion:number, communityError:string, refreshCommunity:()=>Promise<void>,
+   * destinationId: string, presenceLocation: string,
    * pendingPicker: {id:number,kind:string}|null, contextRevision: number,
    * onback: ()=>void, onsettings: ()=>void, onpickandroid: (kind:'singlePackage')=>Promise<void>,
    * onnotify: (notice:Notice)=>void}} */
-  let { game, platform, settings, packageLibrary, androidPackageStatus, pendingPicker,
-    contextRevision, onback, onsettings, onpickandroid, onnotify } = $props();
+  let { lastCommunitySync, communityEnabled, communityVersion, communityError, refreshCommunity, game, platform, settings, packageLibrary, androidPackageStatus, installMode, installFolderLabel,
+    destinationId, presenceLocation, pendingPicker, contextRevision, onback, onsettings, onpickandroid, onnotify } = $props();
 
   const id = $props.id();
   let target = $derived(gameCheatTarget(game));
+  // A custom folder has no emulator creating title-ID folders, so any known game can install into it.
+  let canInstall = $derived(Boolean(target) && (installMode === 'custom' || target?.installed === true));
   let activeTab = $state('catalog');
+  const sortKey = 'ecm-cheat-sort';
+  let sortOrder = $state(cheatSortOrder(null));
+  /** @param {string} value */
+  function setSortOrder(value) {
+    sortOrder = cheatSortOrder(value);
+    try { localStorage.setItem(sortKey, sortOrder); } catch { /* Keep the choice for this session. */ }
+  }
   let optionsOpen = $state(false);
   let versionOpen = $state(false);
   let optionsMenu = $state(/** @type {HTMLDetailsElement|null} */ (null));
   let imageFailed = $state(false);
   onMount(() => {
+    try { sortOrder = cheatSortOrder(localStorage.getItem(sortKey)); } catch { /* Use the default. */ }
     /** @param {PointerEvent} event */
     const dismiss = event => { if (event.target instanceof Node && !optionsMenu?.contains(event.target)) optionsOpen = false; };
     /** @param {KeyboardEvent} event */
@@ -48,12 +69,17 @@
   let installedError = $state('');
   let actionError = $state('');
   let working = $state(false);
+  let fileActionsBusy = $derived(working || installedLoading || Boolean(installedError)
+    || (platform === 'android' && (!destinationId || pendingPicker?.kind === 'cheatInstallFolder')));
   let inspecting = $state(false);
-  let chosen = $state(/** @type {PackageCandidate|null} */ (null));
   let fallback = $state(/** @type {PackageCandidate|null} */ (null));
   let customOpen = $state(false);
   let customBuild = $state('');
-  let customContent = $state('');
+  let customName = $state('');
+  let customCode = $state('');
+  let customFile = $derived(installText({ name: customName.trim(), code: customCode.trim(), masterCode: null }));
+  let customSections = $derived(customName.trim() ? parseCheatSections(customFile) : []);
+  let canSaveCustom = $derived(Boolean(customBuild.trim() && customName.trim() && customCode.trim()));
   let confirmation = $state(/** @type {{title:string, message:string, action:()=>Promise<void>}|null} */ (null));
   let catalogHeading = $state(/** @type {HTMLElement|null} */ (null));
   let installedHeading = $state(/** @type {HTMLElement|null} */ (null));
@@ -62,9 +88,90 @@
     ...(fallback ? [fallback] : []),
   ]);
   let groups = $derived(groupCheatEntries(catalog?.cheats ?? []));
+  let shared = $state(/** @type {import('../api/community').Revision[]} */ ([]));
+  let reporting = $state(/** @type {import('../api/community').Revision|null} */ (null));
+  let shareForm = $state(/** @type {{section:import('../domain/cheats.js').CheatSection,buildId:string}|null} */ (null));
+  let sharedReadError = $state('');
+  let ratings = $state(/** @type {Record<string, import('../api/community').Rating>} */ ({}));
+  let ratingsTitle = $state('');
+  let ratingsError = $state('');
+  let ratingsVersion = $state(0);
+  let catalogTitle = $derived(game?.baseTitleId ?? '');
+  let sharedGroups = $derived.by(() => {
+    const merged = new Map(groups.map(group => [group.buildId, {...group, community: /** @type {import('../api/community').Revision[]} */ ([]) }]));
+    for (const row of shared) {
+      if (row.titleId !== catalogTitle) continue;
+      const group = merged.get(row.buildId) ?? {buildId:row.buildId,credits:'',sections:[],customEntries:[],community:[]};
+      group.community.push(row);
+      merged.set(row.buildId,group);
+    }
+    return [...merged.values()];
+  });
+  $effect(() => {
+    const title = catalogTitle;
+    const generation = communityVersion;
+    let current = true;
+    if (communityEnabled && title) {
+      community.catalog(title).then(rows => { if (current) { shared = rows; sharedReadError=''; } })
+        .catch(cause => { if (current) sharedReadError=message(cause); });
+    }
+    return () => { current=false; };
+  });
+  $effect(() => {
+    const title = catalogTitle;
+    const generation = ratingsVersion;
+    const sync = communityVersion;
+    if (!communityEnabled || !title || !(hasVotes || hasInstalledVotes)) return;
+    let current = true;
+    community.ratings(title).then(rows => {
+      if (!current) return;
+      ratings = Object.fromEntries(rows.map(row => [row.fingerprint, row]));
+      ratingsTitle = title;
+      ratingsError = '';
+    }).catch(cause => {
+      if (!current) return;
+      ratings = {};
+      ratingsTitle = title;
+      ratingsError = message(cause);
+    });
+    return () => { current = false; };
+  });
+
+  /** @param {string} title @param {import('../api/community').Rating} [result] */
+  function refreshRatings(title, result) {
+    if (catalogTitle !== title) return;
+    if (result) ratings[result.fingerprint] = result;
+    ratingsVersion++;
+  }
+  /** @param {string} entryId */
+  async function viewShared(entryId) {
+    shareForm=null; await refreshCommunity();
+    const title=catalogTitle;
+    try {
+      const rows=await community.catalog(title);
+      if (catalogTitle!==title) return;
+      shared=rows; await tick();
+      const row=document.getElementById('community-'+entryId);
+      if (row instanceof HTMLDetailsElement) {
+        const group=row.closest('.build-group');
+        if (group instanceof HTMLDetailsElement) group.open=true;
+        row.open=true; row.scrollIntoView({block:'center'}); row.querySelector('summary')?.focus();
+      } else actionError='The shared cheat is currently unavailable.';
+    } catch (cause) { actionError=message(cause); }
+  }
   let installedIndex = $derived(createInstalledIndex(installed));
-  let chosenBuild = $derived(chosen ? evidence(chosen).buildId.toUpperCase() : '');
-  let visibleGroups = $derived(chosenBuild ? groups.filter(group => group.buildId === chosenBuild) : groups);
+  let versionTitle = $derived(normalizeTitleId(catalogTitle));
+  let versionPreference = $derived($installedVersions.get(versionTitle) ?? null);
+  let { choices, latestBuild, chosenBuild } = $derived(gameVersionSelection(candidates, versionPreference));
+  let latestDescription = $derived(latestBuild
+    ? `${choices.get(latestBuild)?.label} · Build ${latestBuild}`
+    : 'No game version found. Showing all versions.');
+  let visibleGroups = $derived(chosenBuild ? sharedGroups.filter(group => group.buildId === chosenBuild) : sharedGroups);
+
+  let hasVotes = $derived(visibleGroups.some(group => group.community.length || group.sections.some(row => row.fingerprint)));
+  let hasInstalledVotes = $derived(installed.some(file => file.sections?.length));
+  let ratingsReady = $derived(communityEnabled && ratingsTitle === catalogTitle && !ratingsError);
+  let showInstalledVotes = $derived(ratingsReady && !installedError);
 
   /** @param {KeyboardEvent} event */
   function navigateTabs(event) {
@@ -75,19 +182,21 @@
     document.getElementById(`${id}-${activeTab}-tab`)?.focus();
   }
 
-  /** @param {PackageCandidate} candidate */
-  function versionLabel(candidate) {
-    const value = evidence(candidate);
-    const kind = value.contentKind === 'application' ? 'Base game' : 'Update';
-    return kind;
+  /** @param {string|null} preference */
+  function chooseVersion(preference) {
+    installedVersions.save(versionTitle, preference);
+    versionOpen = false;
   }
 
-  /** @param {PackageCandidate} candidate */
-  function evidence(candidate) { return candidate.source === 'library' ? candidate.package : candidate.metadata; }
   /** @param {unknown} error */
   function message(error) { return error instanceof Error ? error.message : String(error); }
   function context() {
-    return { titleId: target?.titleId ?? '', expectedBaseTitleId: target?.baseTitleId ?? '', edenPresent: target?.installed === true, platform, settings: {...settings} };
+    return {
+      titleId: target?.titleId ?? '',
+      expectedBaseTitleId: target?.baseTitleId ?? '',
+      folderPresent: installMode === 'custom' || target?.installed === true,
+      destinationId, folderLabel: installFolderLabel || 'the cheat install folder', platform, settings: {...settings},
+    };
   }
   /** @param {'catalog'|'installed'} resource @param {ReturnType<typeof context>} ctx */
   async function read(resource, ctx) {
@@ -96,10 +205,11 @@
     else { installedLoading = true; installedError = ''; }
     try {
       if (resource === 'catalog') {
-        const result = await backend.searchCheats(ctx.titleId);
+        const result = await backend.searchCheats(ctx.titleId, ctx.expectedBaseTitleId);
         if (requests.isCurrent(token)) catalog = result;
       } else {
-        const result = ctx.edenPresent ? await backend.listInstalledCheats(ctx.platform, ctx.settings, ctx.titleId) : [];
+        const result = ctx.folderPresent
+          ? await backend.listInstalledCheats(ctx.platform, ctx.settings, ctx.titleId, ctx.destinationId, ctx.expectedBaseTitleId) : [];
         if (requests.isCurrent(token)) installed = result;
       }
     } catch (error) {
@@ -119,28 +229,25 @@
     const titleId = target?.titleId;
     const edenPresent = target?.installed;
     const revision = contextRevision;
+    const hasDestination = platform !== 'android' || Boolean(destinationId);
     untrack(() => {
       requests.beginSelection();
       activeTab = 'catalog'; optionsOpen = false; versionOpen = false; imageFailed = false;
-      catalog = null; installed = []; chosen = null; fallback = null;
+      catalog = null; installed = []; fallback = null;
       catalogError = ''; installedError = ''; actionError = '';
-      working = false; inspecting = false; customOpen = false; confirmation = null;
-      customBuild = ''; customContent = ''; catalogLoading = false; installedLoading = false;
-      if (titleId) {
+      reporting = null; shareForm = null; working = false; inspecting = false; customOpen = false; confirmation = null;
+      catalogLoading = false; installedLoading = false;
+      if (titleId && hasDestination) {
         const ctx = context();
         void read('catalog', ctx); void read('installed', ctx);
       }
     });
     return () => { requests.beginSelection(); };
   });
-  $effect(() => {
-    const available = candidates;
-    untrack(() => { chosen = reconcileCandidate(chosen, available); });
-  });
 
   /** @param {'catalog'|'installed'} resource @param {()=>Promise<string>} action */
   async function mutate(resource, action) {
-    if (working || !target) return;
+    if (working || !target || (resource === 'installed' && fileActionsBusy)) return;
     const ctx = context();
     const token = requests.begin('mutation');
     requests.invalidate(resource);
@@ -166,23 +273,48 @@
 
   /** @param {string} buildId @param {import('../domain/cheats.js').CheatSection} section */
   function install(buildId, section) {
-    if (!target?.installed) return;
+    if (!canInstall || fileActionsBusy) return;
     const ctx = context();
     const cheatName = cheatFileName(section.name, buildId);
+    const replace = installedIndex.has(installedTupleKey(buildId, cheatName));
     const action = () => mutate('installed', async () => {
-      await backend.installCheat(ctx.platform, ctx.settings, {titleId:ctx.titleId, buildId, cheatName, content:section.content});
+      const file = {titleId:ctx.titleId, buildId, cheatName, content:section.content};
+      if (communityEnabled && !section.custom && section.fingerprint) {
+        await community.installProvided(ctx.expectedBaseTitleId, section.entryId, section.sectionIndex, section.fingerprint,
+          {titleId:ctx.titleId, cheatName, destination:ctx.platform==='android' ? ctx.destinationId : ctx.settings.pcLoadDir, replace});
+        refreshRatings(ctx.expectedBaseTitleId);
+      } else {
+        await backend.installCheat(ctx.platform, ctx.settings, file, ctx.destinationId, replace);
+      }
+      if (ctx.platform === 'android') return `Installed ${cheatName} in ${ctx.folderLabel}.`;
       return `Installed ${cheatName}. Enable it in Eden when ready.`;
     });
-    if (installedIndex.has(installedTupleKey(buildId, cheatName))) {
+    if (replace) {
       confirmation = {title:'Replace installed cheat?', message:`This overwrites ${cheatName} for Build ID ${buildId}.`, action};
     } else void action();
   }
+  /** @param {import('../api/community').Revision} row */
+  function installShared(row) {
+    if (!canInstall || fileActionsBusy) return;
+    const ctx = context();
+    const name = cheatFileName(row.name,row.buildId);
+    const replace = installedIndex.has(installedTupleKey(row.buildId,name));
+    confirmation = {title:replace ? 'Replace with community cheat?' : 'Install community cheat?',
+      message:`${replace ? 'Replace' : 'Install'} ${name} for Build ID ${row.buildId}. Community cheats can crash your game or damage save data. Back up your save before using this code.`,
+      action:()=>mutate('installed',async()=>{
+        await community.install(row,{titleId:ctx.titleId,cheatName:name,
+          destination:ctx.platform==='android' ? ctx.destinationId : ctx.settings.pcLoadDir,replace});
+        refreshRatings(row.titleId);
+        return `Installed ${name}.`;
+      })};
+  }
   /** @param {import('../api/types.js').InstalledCheat} item */
   function removeInstalled(item) {
+    if (fileActionsBusy) return;
     const ctx = context();
-    confirmation = {title:'Remove installed cheat?', message:`Remove ${item.cheatName} (${item.buildId}) from Eden? Its catalog entry will remain.`,
+    confirmation = {title:'Remove installed cheat?', message:`Remove ${item.cheatName} (${item.buildId}) from ${ctx.platform === 'android' ? ctx.folderLabel : 'Eden'}? Its catalog entry will remain.`,
       action: () => mutate('installed', async () => {
-        await backend.deleteInstalledCheat(ctx.platform, ctx.settings, {titleId:ctx.titleId,...item});
+        await backend.deleteInstalledCheat(ctx.platform, ctx.settings, {titleId:ctx.titleId, cheatName:item.cheatName, buildId:item.buildId}, ctx.destinationId);
         return 'Installed cheat removed.';
       })};
   }
@@ -203,13 +335,33 @@
     confirmation = {title:'Delete custom entry?', message:'Delete this custom catalog entry and all sections within it. Installed files will remain.',
       action:()=>mutate('catalog', async()=>{await backend.deleteCustomCheat(entryId); return 'Custom entry deleted.';})};
   }
+  function openCustom() {
+    customBuild = chosenBuild; customName = ''; customCode = '';
+    actionError = ''; customOpen = true;
+  }
+  /** @param {string} value */
+  function setCustomName(value) {
+    customName = value.replace(/[\[\]]/g, '');
+  }
+  /** @param {ClipboardEvent & {currentTarget: HTMLTextAreaElement}} event */
+  function pasteCustomCode(event) {
+    const field = event.currentTarget;
+    if (field.selectionEnd - field.selectionStart !== field.value.length) return;
+    const text = event.clipboardData?.getData('text/plain').trimStart() ?? '';
+    const header = /^\[([^\r\n]+)\][ \t]*(?:\r\n?|\n|$)/.exec(text);
+    if (!header) return;
+    event.preventDefault();
+    if (!customName.trim()) setCustomName(header[1]);
+    customCode = text.slice(header[0].length).replace(/\r\n?/g, '\n');
+  }
   function saveCustom() {
+    if (!canSaveCustom || working) return;
     const ctx = context();
-    const buildId = customBuild.trim(); const content = customContent.trim();
-    if (!buildId || !content) { actionError = 'Enter a Build ID and cheat content.'; return; }
+    const buildId = customBuild.trim();
+    const content = customFile;
     void mutate('catalog', async()=>{
       await backend.saveCustomCheat(ctx.titleId, buildId, content);
-      return 'Custom entry saved. Install its sections separately.';
+      return 'Cheat saved.';
     });
   }
   async function inspect() {
@@ -223,7 +375,7 @@
       if (requests.isCurrent(token)) {
         fallback = fallbackCandidate(result, ctx.platform === 'desktop' ? path.split(/[\\/]/).pop() : androidPackageStatus?.packageName);
         optionsOpen = false;
-        onnotify({tone:'info',message:'Package inspected. Choose it in Game version to see matching cheats.'});
+        onnotify({tone:'info',message:`Detected build ${result.buildId}.`});
       }
     } catch (error) { if (requests.isCurrent(token)) actionError = message(error); }
     finally { if (requests.isCurrent(token)) inspecting = false; }
@@ -245,9 +397,9 @@
       <div class="game-identity">
         <h1 tabindex="-1" data-workspace-heading>{game.baseName || target.name || game.baseTitleId}</h1>
         <div class="game-meta"><p>{game.baseTitleId}</p>
-        {#if game.baseInstalled || game.updates.some(entry => entry.installed)}
-          <span class="presence"><Icon name="check" size={20} />Present in Eden</span>
-        {:else}<small>Not present in Eden</small>
+        {#if presenceLocation && (game.baseInstalled || game.updates.some(entry => entry.installed))}
+          <span class="presence"><Icon name="check" size={20} />Present in {presenceLocation}</span>
+        {:else if presenceLocation}<small>Not present in {presenceLocation}</small>
         {/if}
         </div>
       </div>
@@ -260,17 +412,17 @@
         {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
         <div class="version-control">
           <button class="version-picker" aria-haspopup="dialog" aria-labelledby={`${id}-version-label ${id}-version-value`}
-            disabled={working || !candidates.length} aria-describedby={`${id}-version-help`} onclick={()=>versionOpen=true}>
+            disabled={working} aria-describedby={`${id}-version-help`} onclick={()=>versionOpen=true}>
             <span class="version-label" id={`${id}-version-label`}>Game version</span>
-            <span id={`${id}-version-value`}>{chosen ? versionLabel(chosen) : 'Please select a build'}</span><Icon name="expand" />
+            <span id={`${id}-version-value`}>{versionPreference === null ? 'Newest game version' : choices.get(chosenBuild)?.label ?? 'All versions'}</span><Icon name="expand" />
           </button>
           <div id={`${id}-version-help`} class="version-help">
-            {#if chosenBuild}
-              <span>Build {chosenBuild} · Does not change the version in Eden.</span>
-            {:else if candidates.length}
-              <span>Choose your base game or update to show matching cheats.</span>
-            {:else}
-              <span>Build ID not detected.</span>
+            {#if versionPreference === null}
+              <span>{latestDescription}</span>
+            {:else if chosenBuild}
+              <span>Build {chosenBuild}</span>
+            {/if}
+            {#if !latestBuild}
               <button class="text-link" onclick={onsettings}>Set up version detection</button>
             {/if}
           </div>
@@ -284,12 +436,29 @@
         </div>
 
         <div class="tab-panel" id={`${id}-installed-panel`} role="tabpanel" tabindex="0" hidden={activeTab !== 'installed'} aria-labelledby={`${id}-installed-tab`} aria-busy={installedLoading}>
-          <div class="section-heading"><h2 tabindex="-1" bind:this={installedHeading}>Installed in Eden</h2><button class="md-icon-button" aria-label="Refresh installed cheats" disabled={installedLoading || working} onclick={()=>read('installed',context())}><Icon name="refresh" /></button></div>
-          <p class="support">All builds · Enable installed cheats in Eden.</p>
+          <div class="section-heading"><h2 tabindex="-1" bind:this={installedHeading}>{installMode === 'custom' ? 'Files for import' : 'Installed cheats'}</h2><button class="md-icon-button" aria-label="Refresh installed cheats" disabled={installedLoading || working} onclick={()=>read('installed',context())}><Icon name="refresh" /></button></div>
+          <p class="support">{installMode === 'custom' ? `In your emulator, import this game’s folder from ${installFolderLabel}/${target.titleId}.` : 'Enable installed cheats in your emulator.'}</p>
           {#if installedError}<p class="error" role="alert">{installedError}</p>{/if}
           {#if installedLoading}<div class="md-progress" role="progressbar" aria-label="Loading installed cheats"></div>{/if}
-          {#each installed as item (installedTupleKey(item.buildId,item.cheatName))}
-            <div class="file-row"><div>{item.cheatName}<small>{item.buildId}</small></div><button class="md-icon-button" aria-label={`Remove ${item.cheatName}`} disabled={working} onclick={()=>removeInstalled(item)}><Icon name="delete" /></button></div>
+          {#if hasInstalledVotes && communityEnabled}
+            {@render ratingsStatus()}
+            {#if showInstalledVotes}<p class="votes-heading" id={`${id}-votes-heading`}>Does this cheat work?</p>{/if}
+          {/if}
+          {#each installed as file (installedTupleKey(file.buildId,file.cheatName))}
+            {@const codes = file.sections ?? []}
+            {@const source = {cheatName:file.cheatName, buildId:file.buildId, titleId:target.titleId, destination:platform === 'android' ? destinationId : settings.pcLoadDir}}
+            <div class="installed-file">
+              <div class="file-row">
+                <div>{file.cheatName}<small>{file.buildId}</small></div>
+                <button class="md-icon-button" aria-label={`Remove ${file.cheatName}`} disabled={fileActionsBusy} onclick={()=>removeInstalled(file)}><Icon name="delete" /></button>
+                {#if showInstalledVotes && codes.length === 1}{@render voteControls(codes[0].fingerprint, source)}{/if}
+              </div>
+              {#if communityEnabled && codes.length > 1}
+                {#each codes as code}
+                  <div class="installed-code"><span>{code.name}</span>{#if showInstalledVotes}{@render voteControls(code.fingerprint, source)}{/if}</div>
+                {/each}
+              {/if}
+            </div>
           {:else}{#if !installedLoading && !installedError}<p class="support">No cheat files installed for this title.</p>{/if}{/each}
         </div>
 
@@ -297,44 +466,99 @@
           <h2 class="md-sr-only" tabindex="-1" bind:this={catalogHeading}>Available cheats</h2>
           <div class="actions catalog-actions">
             {#if settings.apiToken}
-              <button class="md-button md-button--tonal" disabled={working} onclick={fetchOnline}><Icon name="download" size={20} />Fetch online</button>
+              <button class="md-button md-button--tonal" disabled={working} onclick={fetchOnline}><Icon name="download" size={20} />Get Cheatslips cheats</button>
             {:else}
-              <button class="md-button md-button--tonal" disabled={working} onclick={onsettings} aria-label="Connect Cheatslips to fetch online"><Icon name="key" size={20} />Connect source</button>
+              <button class="md-button md-button--tonal" disabled={working} onclick={onsettings}><Icon name="key" size={20} />Connect Cheatslips</button>
             {/if}
-            <button class="md-button md-button--outlined" disabled={working} onclick={()=>{customBuild=chosenBuild;customContent='';actionError='';customOpen=true;}}><Icon name="add" size={20} />Custom cheat</button>
-            <button class="md-icon-button refresh-catalog" aria-label="Refresh cheat catalog" disabled={catalogLoading || working} onclick={()=>read('catalog',context())}><Icon name="refresh" /></button>
+            <button class="md-button md-button--outlined" disabled={working} onclick={openCustom}><Icon name="add" size={20} />Add cheat</button>
+            <div class="catalog-tools">
+              <label class="md-button md-button--text catalog-sort">Sort <Icon name="expand" size={18} />
+                <select aria-label="Sort cheats" value={sortOrder} onchange={event => setSortOrder(event.currentTarget.value)}>
+                  {#each cheatSortOptions as option}
+                    <option value={option.value}>{option.label}</option>
+                  {/each}
+                </select>
+              </label>
+              <button class="md-icon-button" aria-label="Refresh cheat catalog" disabled={catalogLoading || working} onclick={()=>{void read('catalog',context());void refreshCommunity();}}><Icon name="refresh" /></button>
+            </div>
           </div>
-          {#if !target.installed}<p class="support">Open this game in Eden before installing cheats.</p>{/if}
+          {#if installMode === 'direct' && !target.installed}<p class="support">Open this game in your emulator before installing cheats.</p>{/if}
           {#if catalogError}<p class="error" role="alert">{catalogError}</p>{/if}
           {#if catalogLoading || working}<div class="md-progress" role="progressbar" aria-label={working ? 'Saving changes' : 'Loading cheat catalog'}></div>{/if}
+          {#if communityEnabled && (communityError || sharedReadError)}<p class="support" role="status">{lastCommunitySync ? 'Community catalog last synced '+new Date(lastCommunitySync*1000).toLocaleString()+'.' : 'Community catalog has not synced yet.'} {communityError || sharedReadError}</p>{/if}
+          {#if hasVotes && communityEnabled}{@render ratingsStatus()}{/if}
           {#each visibleGroups as group (group.buildId)}
+            {@const cheats = sortBuildCheats(group.sections, group.community, sortOrder)}
+            {@const customCount = group.sections.filter(section => section.custom).length}
+            {@const firstCount = sortOrder === 'custom' ? customCount : sortOrder === 'community' ? group.community.length : 0}
+            {@const mixedSources = customCount > 0 || group.community.length > 0}
             <details class="build-group" open={chosenBuild === group.buildId}>
-              <summary><span>{group.sections.length} cheat{group.sections.length === 1 ? '' : 's'}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
-              {#if group.credits}<p class="support">Credits: {group.credits}</p>{/if}
-              {#each group.sections as section}
-                {@const present = installedIndex.has(installedTupleKey(group.buildId,cheatFileName(section.name,group.buildId)))}
-                <div class="cheat-row"><details><summary><Icon name="expand" size={20} /><span>{section.name}{section.custom ? ' · Custom' : ''}</span></summary><pre>{section.content}</pre></details>
-                  <button class="md-button md-button--text" disabled={!target.installed || working || installedLoading || !!installedError} onclick={()=>install(group.buildId,section)}>{present ? 'Replace file' : 'Install'}</button></div>
+              <summary><span>{cheats.length} cheat{cheats.length === 1 ? '' : 's'}{customCount ? ` · ${customCount} added by you` : ''}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
+              {#if group.credits && !mixedSources}<p class="support">Credits: {group.credits}</p>{/if}
+              {#each cheats as row, index ('revisionId' in row ? row.revisionId : sectionActionKey(row.entryId, row.sectionIndex))}
+                {@const present = installedIndex.has(installedTupleKey(group.buildId,cheatFileName(row.name,group.buildId)))}
+                {@const rating = ratingsReady && row.fingerprint ? ratings[row.fingerprint] ?? {up:0, down:0} : undefined}
+                {#if firstCount && index === 0}
+                  <h3>{sortOrder === 'custom' ? 'Added cheats' : 'Community cheats'}</h3>
+                {:else if firstCount && index === firstCount}
+                  <h3>Other cheats</h3>
+                {/if}
+                <div class="cheat-row" class:rated-row={!!rating}>
+                  <details id={'revisionId' in row ? 'community-'+row.entryId : undefined}>
+                    <summary><Icon name="expand" size={20} /><span>{row.name}{'custom' in row && row.custom ? ' · Added by you' : ''}
+                      {#if 'revisionId' in row}<small>Community cheat{row.masterCode ? ' · Includes required master code' : ''}</small>{/if}
+                    </span></summary>
+                    {#if 'credits' in row && mixedSources && row.credits}<small>Credits: {row.credits}</small>{/if}
+                    <pre>{'revisionId' in row ? installText(row) : row.content}</pre>
+                  </details>
+                  {#if 'revisionId' in row}
+                    <button class="md-button md-button--text cheat-secondary" onclick={()=>reporting=row}>Report a problem</button>
+                  {:else if communityEnabled && row.custom}
+                    <button class="md-button md-button--text cheat-secondary" onclick={()=>shareForm={section:row,buildId:group.buildId}}>Share</button>
+                  {/if}
+                  {#if rating}
+                    {@const total = rating.up + rating.down}
+                    <span class="catalog-rating" class:unrated={!total}>
+                      <span class="rating-bar" aria-hidden="true" style:--up-share={total ? `${100 * rating.up / total}%` : undefined}></span>
+                      {voteSummary(rating)}
+                    </span>
+                  {/if}
+                  <button class="md-button md-button--text cheat-install" disabled={!canInstall || fileActionsBusy}
+                    onclick={()=>'revisionId' in row ? installShared(row) : install(group.buildId,row)}>{present ? 'Replace file' : 'Install'}</button>
+                </div>
               {/each}
               {#each group.customEntries as entry (entry.entryId)}
                 <div class="file-row"><details><summary><Icon name="expand" size={20} /><span>Custom entry #{entry.entryId}</span></summary><pre>{entry.content}</pre></details><button class="md-icon-button" aria-label={`Delete custom entry ${entry.entryId}`} disabled={working} onclick={()=>removeCustom(entry.entryId)}><Icon name="delete" /></button></div>
               {/each}
             </details>
-          {:else}{#if !catalogLoading && !catalogError}<p class="support">{chosenBuild ? 'No cheats for this version yet. Choose All builds to browse other versions.' : 'No cheats yet. Fetch online or add a custom cheat.'}</p>{/if}{/each}
+          {:else}{#if !catalogLoading && !catalogError}<p class="support">{chosenBuild ? 'No cheats for this version yet. Choose All versions to see cheats for other versions.' : 'No cheats yet. Get cheats from Cheatslips or add your own.'}</p>{/if}{/each}
         </div>
     </div>
   {:else}<div class="empty"><span class="empty-art"><Icon name="game" size={48} /></span><h1>Choose a game</h1><p>Browse its versions and manage cheats in one place.</p></div>{/if}
 </section>
 
+{#snippet ratingsStatus()}
+  {#if ratingsTitle === catalogTitle && ratingsError}<p class="support" role="status">Vote counts unavailable. {ratingsError}</p>{/if}
+{/snippet}
+
+{#snippet voteControls(/** @type {string} */ fingerprint, /** @type {import('../api/community').InstalledFile} */ installedFile)}
+  <div class="vote-row"><CommunityVotes labelId={`${id}-votes-heading`} titleId={catalogTitle}
+    rating={ratings[fingerprint] ?? {fingerprint, up:0, down:0, choice:null, canVote:false}} {installedFile} onrefresh={(title, result) => {
+      if (!result && catalogTitle === title) void read('installed', context());
+      refreshRatings(title, result);
+    }} /></div>
+{/snippet}
+
 <Dialog open={versionOpen} title="Game version" onclose={()=>versionOpen=false}>
   <fieldset class="version-choices">
-    <legend class="md-sr-only">Version to show cheats for</legend>
-    <label><input type="radio" name={`${id}-version`} checked={!chosen} onchange={()=>{chosen=null;versionOpen=false;}} />
-      <span>All builds<small>Browse every available cheat build.</small></span></label>
-    {#each candidates as candidate (candidateKey(candidate))}
-      <label><input type="radio" name={`${id}-version`} checked={chosen !== null && candidateKey(chosen) === candidateKey(candidate)}
-        onchange={()=>{chosen=candidate;versionOpen=false;}} />
-        <span>{versionLabel(candidate)}<small>{candidate.source === 'library' ? candidate.package.filename : candidate.label}</small><small>Build {evidence(candidate).buildId}</small></span></label>
+    <legend>EDC remembers your choice for this game.</legend>
+    <label><input type="radio" name={`${id}-version`} checked={versionPreference === null} onchange={()=>chooseVersion(null)} />
+      <span>Newest game version<small>{latestDescription}</small></span></label>
+    <label><input type="radio" name={`${id}-version`} checked={versionPreference === ALL_BUILDS} onchange={()=>chooseVersion(ALL_BUILDS)} />
+      <span>All versions</span></label>
+    {#each choices as [build, version] (build)}
+      <label><input type="radio" name={`${id}-version`} checked={versionPreference === build} onchange={()=>chooseVersion(build)} />
+        <span>{version.label}{#each version.files as filename}<small>{filename}</small>{/each}<small>Build {build}</small></span></label>
     {/each}
   </fieldset>
   {#snippet actions()}<button class="md-button md-button--text" onclick={()=>versionOpen=false}>Close</button>{/snippet}
@@ -352,14 +576,26 @@
     {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 {/snippet}
 
-<Dialog open={customOpen} fullScreen title="Add custom cheat" onclose={()=>customOpen=false}>
+{#if reporting}
+  <CommunityReport row={reporting} onclose={()=>reporting=null} onsent={()=>{reporting=null;onnotify({tone:'success',message:'Report sent to the maintainers.'});}} />
+{/if}
+{#if shareForm && game}
+  <CommunityShare gameName={game.baseName} titleId={catalogTitle} buildId={shareForm.buildId} section={shareForm.section}
+    ondispute={row=>{shareForm=null;reporting=row;}} onclose={()=>shareForm=null} onview={viewShared} />
+{/if}
+<Dialog open={customOpen} fullScreen title="Add cheat" onclose={()=>customOpen=false}>
   <form id="custom-cheat-form" onsubmit={(event)=>{event.preventDefault();saveCustom();}}>
-    <p class="support">Save to the catalog first, then install individual named sections.</p>
     <label class="md-field">Build ID<input bind:value={customBuild} required disabled={working} /></label>
-    <label class="md-field">Cheat content<textarea bind:value={customContent} required disabled={working} placeholder={'[Cheat name]\n04000000 00000000'}></textarea></label>
+    <label class="md-field">Cheat name<input bind:value={() => customName, setCustomName} required disabled={working} /></label>
+    <label class="md-field">Cheat code<textarea bind:value={customCode} onpaste={pasteCustomCode} required disabled={working}></textarea></label>
+    {#if customSections.length}
+      <details open><summary>{customSections.length === 1 ? 'Preview cheat file' : 'Preview cheat files'}</summary>
+        {#each customSections as section}<pre>{section.content}</pre>{/each}
+      </details>
+    {/if}
     {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
   </form>
-  {#snippet actions()}<button class="md-button md-button--text" onclick={()=>customOpen=false}>Cancel</button><button class="md-button md-button--filled" type="submit" form="custom-cheat-form" disabled={working}>Save entry</button>{/snippet}
+  {#snippet actions()}<button class="md-button md-button--text" onclick={()=>customOpen=false}>Cancel</button><button class="md-button md-button--filled" type="submit" form="custom-cheat-form" disabled={working || !canSaveCustom}>Save cheat</button>{/snippet}
 </Dialog>
 <Dialog open={confirmation !== null} title={confirmation?.title ?? 'Confirm'} onclose={()=>confirmation=null}>
   <p>{confirmation?.message}</p>
@@ -405,15 +641,38 @@
   .tabs button[aria-selected="true"] > span::after { position:absolute; content:''; inset-inline:-4px; bottom:0; height:3px; border-radius:3px 3px 0 0; background:var(--md-sys-color-primary); }
   .tabs button:hover { background:rgb(var(--md-sys-color-primary-rgb) / 0.08); }
   .catalog-actions { margin-bottom:8px; }
-  .refresh-catalog { margin-inline-start:auto; }
+  .catalog-tools { display:flex; align-items:center; margin-inline-start:auto; }
+  .catalog-sort { padding-inline:12px; }
+  .catalog-sort select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+  .catalog-sort:focus-within { outline:2px solid var(--md-sys-color-primary); outline-offset:2px; }
   .options-menu { position:relative; flex:none; }
   .options-menu > summary { list-style:none; }
   .options-menu > summary::-webkit-details-marker { display:none; }
   .game-options { position:absolute; z-index:3; right:0; top:100%; display:grid; gap:4px; width:min(320px,calc(100vw - 32px)); max-height:calc(100vh - 160px); max-height:calc(100dvh - 160px); overflow:auto; padding:12px; border-radius:12px; background:var(--md-sys-color-surface-container-high); box-shadow:var(--md-sys-elevation-level-3); }
   .game-options > button { justify-content:flex-start; border-radius:4px; color:var(--md-sys-color-on-surface); white-space:normal; text-align:start; }
   .file-row, .cheat-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 0; border-bottom:1px solid var(--md-sys-color-outline-variant); } .file-row > div,.file-row > details,.cheat-row > details { flex:1; min-width:0; overflow-wrap:anywhere; }
-  .build-group { margin-top:12px; padding:0 16px; border-radius:var(--md-sys-shape-corner-medium); background:var(--md-sys-color-surface-container-low); }
+  .cheat-row { flex-wrap:wrap; row-gap:0; }
+  .cheat-row > details { flex-basis:160px; }
+  .cheat-install { inline-size:6rem; padding-inline:8px; }
+  .rated-row { display:grid; grid-template-columns:minmax(0,1fr) auto 14.25rem 6rem; grid-template-areas:"name secondary rating install"; }
+  .rated-row > details { grid-area:name; }
+  .rated-row > .cheat-secondary { grid-area:secondary; justify-self:start; }
+  .rated-row > .cheat-install { grid-area:install; }
+  .catalog-rating { grid-area:rating; display:flex; align-items:center; gap:8px; font:var(--md-sys-typescale-label-large); font-variant-numeric:tabular-nums; }
+  .rating-bar { flex:0 0 3rem; height:7px; border-radius:4px;
+    background:linear-gradient(to right, rgb(var(--edc-vote-up-rgb)) var(--up-share), rgb(var(--edc-vote-down-rgb)) var(--up-share)); }
+  .unrated { color:var(--md-sys-color-on-surface-variant); }
+  .unrated .rating-bar { background:var(--md-sys-color-outline-variant); }
+  .vote-row { margin-inline-start:auto; }
+  .installed-file { border-bottom:1px solid var(--md-sys-color-outline-variant); }
+  .installed-file:last-child, .installed-file .file-row { border-bottom:0; }
+  .installed-file .file-row > .vote-row { flex:none; }
+  .installed-code { display:flex; align-items:center; gap:8px; padding-inline-start:16px; }
+  .installed-code > span { min-width:0; overflow-wrap:anywhere; }
+  .votes-heading { margin:12px 0 0; text-align:end; font:var(--md-sys-typescale-label-medium); color:var(--md-sys-color-on-surface-variant); }
+  .build-group { container:cheats / inline-size; margin-top:12px; padding:0 16px; border-radius:var(--md-sys-shape-corner-medium); background:var(--md-sys-color-surface-container-low); }
   .build-group[open] { padding-bottom:8px; }
+  .build-group h3 { margin:12px 0 0; font:var(--md-sys-typescale-title-small); }
   summary { cursor:pointer; min-height:48px; align-content:center; overflow-wrap:anywhere; list-style:none; }
   summary::-webkit-details-marker { display:none; }
   .build-group > summary { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:72px; font:var(--md-sys-typescale-title-medium); }
@@ -428,6 +687,12 @@
   .empty p { max-width:320px; font:var(--md-sys-typescale-body-medium); }
   .error { padding:12px; margin-block:8px; overflow-wrap:anywhere; border-radius:8px; color:var(--md-sys-color-on-error-container); background:var(--md-sys-color-error-container); }
   form { display:grid; gap:16px; }
+  @container cheats (max-width:40rem) {
+    .rated-row { grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"name install" "rating rating"; }
+    .rated-row:has(.cheat-secondary) { grid-template-areas:"name name" "rating rating" "secondary install"; }
+    .rated-row > .cheat-secondary { max-inline-size:100%; white-space:normal; }
+    .catalog-rating { margin-inline-start:28px; }
+  }
   @media (min-width:900px) and (min-height:600px) { .back-control { display:none; } }
   @media (max-width:599px), (max-height:599px) {
     .app-bar { gap:12px; padding:12px max(16px,env(safe-area-inset-right)) 12px max(8px,env(safe-area-inset-left)); padding-top:max(12px,env(safe-area-inset-top)); }

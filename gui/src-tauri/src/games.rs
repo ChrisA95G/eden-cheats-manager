@@ -341,9 +341,7 @@ pub(crate) fn build_groups(rows: Vec<db::TitleRow>, installed_ids: &HashSet<Stri
                 }
             }
         } else {
-            // No known game group for this prefix (e.g. Nintendo system firmware
-            // titles like 010000000000xxxx). Skip — we don't want to display
-            // unrecognised system content in the library.
+            // Unknown prefixes can belong to system titles such as 010000000000xxxx.
             log::debug!("[games] skipping unrecognised prefix {p12} for {tid}");
         }
     }

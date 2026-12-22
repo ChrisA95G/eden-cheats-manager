@@ -7,6 +7,8 @@
   /* RGB channels keep alpha state layers compatible with Thor's WebView 109. */
   --md-sys-color-on-surface-rgb: 29 27 32;
   --md-sys-color-primary-rgb: 103 80 164;
+  --edc-vote-up-rgb: 20 101 55;
+  --edc-vote-down-rgb: 169 44 43;
   --md-sys-color-primary: #6750a4;
   --md-sys-color-on-primary: #fff;
   --md-sys-color-primary-container: #eaddff;
@@ -124,6 +126,8 @@
   color-scheme: dark;
   --md-sys-color-on-surface-rgb: 230 224 233;
   --md-sys-color-primary-rgb: 208 188 255;
+  --edc-vote-up-rgb: 128 216 157;
+  --edc-vote-down-rgb: 255 148 140;
   --md-sys-color-primary: #d0bcff;
   --md-sys-color-on-primary: #381e72;
   --md-sys-color-primary-container: #4f378b;
