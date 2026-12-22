@@ -1,4 +1,5 @@
 use crate::cheats::validate_hex_id;
+use crate::endpoints::Endpoint;
 use reqwest::{redirect::Policy, Client, Response, Url};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -31,32 +32,9 @@ fn msg(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-fn endpoint(app: &AppHandle) -> Option<Url> {
-    let source = std::env::var("EDC_COMMUNITY_URL")
-        .ok()
-        .or_else(|| option_env!("EDC_COMMUNITY_URL").map(str::to_owned))
-        .or_else(|| {
-            crate::updates::is_beta(&app.package_info().version)
-                .then(|| "https://edc-community-beta.saluix.workers.dev/".to_owned())
-        })?;
-    let url = Url::parse(source.trim()).ok()?;
-    let local = matches!(
-        url.host_str(),
-        Some("localhost" | "127.0.0.1" | "[::1]" | "10.0.2.2")
-    );
-    (url.host().is_some()
-        && (url.scheme() == "https" || (url.scheme() == "http" && local))
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url.path() == "/")
-        .then_some(url)
-}
-
 #[tauri::command]
 pub fn community_enabled(app: AppHandle) -> bool {
-    endpoint(&app).is_some()
+    Endpoint::Community.url(&app).is_some()
 }
 
 struct Service {
@@ -67,7 +45,9 @@ struct Service {
 
 impl Service {
     fn open(app: &AppHandle) -> Result<Self, String> {
-        let base = endpoint(app).ok_or("Community sharing is not configured.")?;
+        let base = Endpoint::Community
+            .url(app)
+            .ok_or("Community sharing is not configured.")?;
         let dir = app.path().app_data_dir().map_err(msg)?;
         std::fs::create_dir_all(&dir).map_err(msg)?;
         let db = Connection::open(dir.join(format!("community-{}.sqlite", hash(base.as_str()))))

@@ -4,6 +4,7 @@ mod cheats;
 mod cheatslips;
 mod community;
 mod db;
+mod endpoints;
 mod feedback;
 mod games;
 mod managed_library;
