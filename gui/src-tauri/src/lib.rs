@@ -1,5 +1,6 @@
 mod android_native;
 mod cheat_identity;
+mod cheat_import;
 mod cheats;
 mod cheatslips;
 mod community;
@@ -98,6 +99,8 @@ pub fn run() {
             // local cheats lookup + custom cheats
             cheatslips::search_cheats,
             cheatslips::save_custom_cheat,
+            cheat_import::preview_cheat_import,
+            cheat_import::import_cheats,
             cheatslips::delete_custom_cheat,
             cheatslips::clear_api_cheats,
             cheatslips::fetch_cheats_online,

@@ -21,6 +21,8 @@ pub struct CheatEntry {
     #[serde(default)]
     pub custom: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sections: Option<Vec<crate::cheat_identity::Section>>,
 }
 
@@ -67,7 +69,7 @@ pub(crate) fn ensure_cheats_db(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 /// Add missing columns if they don't already exist. Safe to run on every startup.
-fn migrate_cheats_db(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn migrate_cheats_db(path: &std::path::Path) -> Result<(), String> {
     let conn = Connection::open(path)
         .map_err(|e| format!("Failed to open cheats.db for migration: {}", e))?;
     // Ignore "duplicate column" errors — means that migration already ran.
@@ -83,6 +85,7 @@ fn migrate_cheats_db(path: &std::path::Path) -> Result<(), String> {
         "ALTER TABLE cheats ADD COLUMN code_hash TEXT",
         [],
     );
+    let _ = conn.execute("ALTER TABLE cheats ADD COLUMN pack_name TEXT", []);
     // Invalidate any old-format code_hash values that are not 64-char hex strings
     // (previous version stored the raw normalized opcode text instead of a SHA256 hash).
     let _ = conn.execute(
@@ -184,7 +187,7 @@ pub fn search_cheats(
 
     let mut stmt = conn
         .prepare(
-            "SELECT id, build_id, content, credits, COALESCE(custom, 0) \
+            "SELECT id, build_id, content, credits, COALESCE(custom, 0), pack_name \
              FROM cheats WHERE title_id = ?1 \
              ORDER BY custom ASC, build_id",
         )
@@ -198,17 +201,24 @@ pub fn search_cheats(
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })
         .map_err(|e| format!("Failed to query cheats: {}", e))?
         .filter_map(|r| r.ok())
-        .map(|(id, build_id, content, credits, custom)| {
+        .map(|(id, build_id, content, credits, custom, pack_name)| {
             let description = build_description(&content, &build_id);
             let base = base_title_id.as_deref().unwrap_or(&title_id);
-            let sections = if custom == 0 {
-                crate::cheat_identity::provided_sections(base, &build_id, &content)
+            let sections = if pack_name.is_some() {
+                None
+            } else if custom == 0 {
+                Some(crate::cheat_identity::provided_sections(
+                    base, &build_id, &content,
+                ))
             } else {
-                crate::cheat_identity::custom_sections(base, &build_id, &content)
+                Some(crate::cheat_identity::custom_sections(
+                    base, &build_id, &content,
+                ))
             };
             CheatEntry {
                 id: id as u64,
@@ -217,7 +227,8 @@ pub fn search_cheats(
                 credits,
                 description,
                 custom: custom != 0,
-                sections: Some(sections),
+                pack_name,
+                sections,
             }
         })
         .collect();
@@ -253,16 +264,7 @@ pub fn save_custom_cheat(
     let title_id_upper = title_id.to_uppercase();
     let build_id_upper = build_id.trim().to_uppercase();
     let content_trimmed = content.trim().to_string();
-    let hash = code_fingerprint(&content_trimmed);
-
-    conn.execute(
-        "INSERT INTO cheats (title_id, build_id, content, credits, custom, code_hash) \
-         VALUES (?1, ?2, ?3, '', 1, ?4)",
-        rusqlite::params![title_id_upper, build_id_upper, content_trimmed, hash],
-    )
-    .map_err(|e| format!("Failed to save custom cheat: {}", e))?;
-
-    let id = conn.last_insert_rowid() as u64;
+    let id = insert_custom(&conn, &title_id_upper, &build_id_upper, &content_trimmed, None)?;
     let description = build_description(&content_trimmed, &build_id_upper);
 
     log::info!("[cheats_db] saved custom cheat id={id} title={title_id_upper} build={build_id_upper}");
@@ -274,8 +276,25 @@ pub fn save_custom_cheat(
         credits: String::new(),
         description,
         custom: true,
+        pack_name: None,
         sections: None,
     })
+}
+
+pub(crate) fn insert_custom(
+    conn: &Connection,
+    title: &str,
+    build: &str,
+    content: &str,
+    pack_name: Option<&str>,
+) -> Result<u64, String> {
+    conn.execute(
+        "INSERT INTO cheats (title_id, build_id, content, credits, custom, code_hash, pack_name) \
+         VALUES (?1, ?2, ?3, '', 1, ?4, ?5)",
+        rusqlite::params![title, build, content, code_fingerprint(content), pack_name],
+    )
+    .map_err(|e| format!("Failed to save custom cheat: {e}"))?;
+    Ok(conn.last_insert_rowid() as u64)
 }
 
 // ── Cheatslips API types ─────────────────────────────────────────────────────

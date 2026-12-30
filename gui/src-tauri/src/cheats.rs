@@ -50,19 +50,20 @@ impl InstalledFile {
     }
 }
 
+pub(crate) const MAX_CHEAT_BYTES: usize = 4 * 1024 * 1024;
+
 pub(crate) fn installed_sections(
     file: std::fs::File,
     base_title: &str,
     build: &str,
 ) -> Vec<InstalledSection> {
     use std::io::Read;
-    const MAX_BYTES: usize = 4 * 1024 * 1024;
     let mut content = String::new();
     if file
-        .take(MAX_BYTES as u64 + 1)
+        .take(MAX_CHEAT_BYTES as u64 + 1)
         .read_to_string(&mut content)
         .is_err()
-        || content.len() > MAX_BYTES
+        || content.len() > MAX_CHEAT_BYTES
     {
         return Vec::new();
     }

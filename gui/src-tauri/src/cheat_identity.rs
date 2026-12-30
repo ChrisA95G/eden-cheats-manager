@@ -42,12 +42,18 @@ fn instructions(lines: &[&str]) -> String {
     result.join("\n")
 }
 
+pub(crate) fn master_prefix(master: Option<&str>) -> String {
+    master
+        .map(|code| format!("{{Master Code}}\n{code}\n\n"))
+        .unwrap_or_default()
+}
+
 pub fn provided_sections(title: &str, build: &str, content: &str) -> Vec<Section> {
     map_sections(content, |name, lines, master, code| {
         let id = (!code.is_empty()).then(|| fingerprint(title, build, master, code));
         let content = lines.join("\n").trim_end().to_owned();
         let content = match (master, &id) {
-            (Some(master), Some(_)) => format!("{{Master Code}}\n{master}\n\n{content}"),
+            (Some(master), Some(_)) => master_prefix(Some(master)) + &content,
             _ => content,
         };
         Some(Section {
@@ -76,6 +82,15 @@ pub fn installed_sections(title: &str, build: &str, content: &str) -> Vec<Instal
 // A custom entry installs one bracketed section at a time. Fingerprint the
 // exact text that the custom installer writes, including any trailing master.
 pub fn custom_sections(title: &str, build: &str, content: &str) -> Vec<Section> {
+    // Imported standalone files carry their shared master before the named code.
+    // Older manual entries may instead attach a trailing master to just one code.
+    if content
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with('{')
+    {
+        return provided_sections(title, build, content);
+    }
     let mut sections = Vec::new();
     for line in content.split_inclusive('\n') {
         let header = line.trim().trim_start_matches('\u{feff}').trim_start();
@@ -102,9 +117,9 @@ pub fn custom_sections(title: &str, build: &str, content: &str) -> Vec<Section> 
     sections
 }
 
-fn map_sections<T>(
+pub(crate) fn map_sections<T>(
     content: &str,
-    section: impl Fn(&str, &[&str], Option<&str>, &str) -> Option<T>,
+    mut section: impl FnMut(&str, &[&str], Option<&str>, &str) -> Option<T>,
 ) -> Vec<T> {
     let mut blocks: Vec<(bool, Vec<&str>)> = Vec::new();
     for line in content.trim_start_matches('\u{feff}').lines() {
