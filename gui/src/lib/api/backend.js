@@ -333,3 +333,14 @@ export async function saveCustomCheat(titleId, buildId, content) {
 export async function deleteCustomCheat(cheatId) {
   await invoke('delete_custom_cheat', { cheatId });
 }
+
+/** @param {string} content @returns {Promise<import('./types.js').CheatPreview>} */
+export function previewCheatImport(content) {
+  return invoke('preview_cheat_import', { content });
+}
+
+/** @param {string} titleId @param {import('./types.js').CheatImport} draft
+ * @returns {Promise<{added:number, skipped:number}>} */
+export function importCheats(titleId, draft) {
+  return invoke('import_cheats', { titleId, ...draft });
+}

@@ -56,6 +56,8 @@ export function cheatFileName(sectionName, buildId) {
  * @property {number} entryId
  * @property {number} sectionIndex
  * @property {boolean} custom
+ * @property {string[]} [packMembers]
+ * @property {boolean} [singleEntry]
  * @property {string|null} [fingerprint]
  * @property {string} credits
  */
@@ -89,23 +91,37 @@ export function groupCheatEntries(entries) {
     if (!entry.custom && !group.credits && entry.credits.trim()) {
       group.credits = entry.credits;
     }
-    if (entry.custom) {
+    const sections = entry.sections ?? parseCheatSections(entry.content);
+    if (entry.custom && entry.packName) {
+      group.sections.push({
+        name: entry.packName, content: entry.content, entryId: entry.id, sectionIndex: 0,
+        custom: true, singleEntry: true, credits: entry.credits,
+        packMembers: sections.map(section => section.name),
+      });
+      continue;
+    }
+    // Older entries may have several separately installable sections per database row.
+    if (entry.custom && sections.length !== 1) {
       group.customEntries.push({ entryId: entry.id, content: entry.content });
     }
-
-    const sections = entry.sections ?? parseCheatSections(entry.content);
     sections.forEach((section, sectionIndex) => {
       group.sections.push({
         ...section,
         entryId: entry.id,
         sectionIndex,
         custom: entry.custom,
+        singleEntry: entry.custom && sections.length === 1,
         credits: entry.credits,
       });
     });
   }
 
   return [...groups.values()];
+}
+
+/** @param {CheatSection | import('../api/community').Revision} row @param {string} buildId */
+export function catalogFileName(row, buildId) {
+  return 'packMembers' in row && row.packMembers ? row.name : cheatFileName(row.name, buildId);
 }
 
 export const cheatSortOptions = /** @type {const} */ ([

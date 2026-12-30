@@ -81,3 +81,15 @@ export function normalizeCode(input) {
 export function installText(value) {
   return (value.masterCode === null ? '' : `{Master Code}\n${value.masterCode}\n\n`) + `[${value.name}]\n${value.code}`;
 }
+
+/** Only a leading master belongs to an imported standalone cheat. Leave legacy
+ * trailing blocks out of the sharing form.
+ * @param {string} content */
+export function shareFields(content) {
+  const lines = content.split('\n');
+  const header = lines.findIndex(line => line.trim().startsWith('['));
+  const masterCode = header > 0 && lines[0].trim() === '{Master Code}'
+    ? lines.slice(1, header).join('\n').trim() : '';
+  const code = lines.slice(header + 1).join('\n').split(/^\s*\{[^\n}]+\}\s*$/m)[0].trim();
+  return { code, masterCode };
+}

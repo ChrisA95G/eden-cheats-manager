@@ -219,6 +219,7 @@
  * @property {string} credits
  * @property {string} description
  * @property {boolean} custom
+ * @property {string} [packName]
  * @property {{name:string, content:string, fingerprint:string|null}[]} [sections]
  */
 
@@ -230,5 +231,8 @@
  * @property {string} titleId
  * @property {CheatEntry[]} cheats
  */
+
+/** @typedef {{masterCode:string|null, sections:{name:string, content:string}[]}} CheatPreview */
+/** @typedef {{content:string, buildId:string, selected:number[], packName:string|null}} CheatImport */
 
 export {};

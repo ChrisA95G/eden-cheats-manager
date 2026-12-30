@@ -1,7 +1,7 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import * as backend from '../api/backend.js';
-  import { cheatFileName, cheatSortOptions, cheatSortOrder, createInstalledIndex, groupCheatEntries,
+  import { catalogFileName, cheatSortOptions, cheatSortOrder, createInstalledIndex, groupCheatEntries,
     installedTupleKey, parseCheatSections, sectionActionKey, sortBuildCheats } from '../domain/cheats.js';
   import { ALL_BUILDS, fallbackCandidate, gameCheatTarget, gameVersionSelection, libraryCandidatesForGame, normalizeTitleId } from '../domain/library.js';
   import { installedVersions } from '../domain/library-preferences.js';
@@ -275,7 +275,7 @@
   function install(buildId, section) {
     if (!canInstall || fileActionsBusy) return;
     const ctx = context();
-    const cheatName = cheatFileName(section.name, buildId);
+    const cheatName = catalogFileName(section, buildId);
     const replace = installedIndex.has(installedTupleKey(buildId, cheatName));
     const action = () => mutate('installed', async () => {
       const file = {titleId:ctx.titleId, buildId, cheatName, content:section.content};
@@ -297,7 +297,7 @@
   function installShared(row) {
     if (!canInstall || fileActionsBusy) return;
     const ctx = context();
-    const name = cheatFileName(row.name,row.buildId);
+    const name = catalogFileName(row,row.buildId);
     const replace = installedIndex.has(installedTupleKey(row.buildId,name));
     confirmation = {title:replace ? 'Replace with community cheat?' : 'Install community cheat?',
       message:`${replace ? 'Replace' : 'Install'} ${name} for Build ID ${row.buildId}. Community cheats can crash your game or damage save data. Back up your save before using this code.`,
@@ -330,9 +330,10 @@
     confirmation = {title:'Clear downloaded entries?', message:'Remove downloaded catalog entries for this title. Custom entries and installed cheat files will remain.',
       action:()=>mutate('catalog', async()=>`${await backend.clearFetchedCheats(ctx.titleId)} downloaded entries removed.`)};
   }
-  /** @param {number} entryId */
-  function removeCustom(entryId) {
-    confirmation = {title:'Delete custom entry?', message:'Delete this custom catalog entry and all sections within it. Installed files will remain.',
+  /** @param {number} entryId @param {string} [name] */
+  function removeCustom(entryId, name) {
+    const prompt = name ? `Delete ${name} from your catalog?` : 'Delete this custom entry and all its cheats?';
+    confirmation = {title:'Delete custom entry?', message:prompt + ' Installed files will remain.',
       action:()=>mutate('catalog', async()=>{await backend.deleteCustomCheat(entryId); return 'Custom entry deleted.';})};
   }
   function openCustom() {
@@ -453,7 +454,7 @@
                 <button class="md-icon-button" aria-label={`Remove ${file.cheatName}`} disabled={fileActionsBusy} onclick={()=>removeInstalled(file)}><Icon name="delete" /></button>
                 {#if showInstalledVotes && codes.length === 1}{@render voteControls(codes[0].fingerprint, source)}{/if}
               </div>
-              {#if communityEnabled && codes.length > 1}
+              {#if codes.length > 1}
                 {#each codes as code}
                   <div class="installed-code"><span>{code.name}</span>{#if showInstalledVotes}{@render voteControls(code.fingerprint, source)}{/if}</div>
                 {/each}
@@ -490,13 +491,16 @@
           {#each visibleGroups as group (group.buildId)}
             {@const cheats = sortBuildCheats(group.sections, group.community, sortOrder)}
             {@const customCount = group.sections.filter(section => section.custom).length}
+            {@const extraMembers = group.sections.reduce((sum, row) => sum + (row.packMembers?.length ?? 1) - 1, 0)}
+            {@const totalCheats = cheats.length + extraMembers}
             {@const firstCount = sortOrder === 'custom' ? customCount : sortOrder === 'community' ? group.community.length : 0}
             {@const mixedSources = customCount > 0 || group.community.length > 0}
             <details class="build-group" open={chosenBuild === group.buildId}>
-              <summary><span>{cheats.length} cheat{cheats.length === 1 ? '' : 's'}{customCount ? ` · ${customCount} added by you` : ''}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
+              <summary><span>{totalCheats} cheat{totalCheats === 1 ? '' : 's'}{customCount ? ` · ${customCount + extraMembers} added by you` : ''}<small>Build {group.buildId}{chosenBuild ? ' · Matches selected version' : ''}</small></span><Icon name="expand" /></summary>
               {#if group.credits && !mixedSources}<p class="support">Credits: {group.credits}</p>{/if}
               {#each cheats as row, index ('revisionId' in row ? row.revisionId : sectionActionKey(row.entryId, row.sectionIndex))}
-                {@const present = installedIndex.has(installedTupleKey(group.buildId,cheatFileName(row.name,group.buildId)))}
+                {@const present = installedIndex.has(installedTupleKey(group.buildId,catalogFileName(row,group.buildId)))}
+                {@const members = 'packMembers' in row ? row.packMembers : undefined}
                 {@const rating = ratingsReady && row.fingerprint ? ratings[row.fingerprint] ?? {up:0, down:0} : undefined}
                 {#if firstCount && index === 0}
                   <h3>{sortOrder === 'custom' ? 'Added cheats' : 'Community cheats'}</h3>
@@ -506,15 +510,28 @@
                 <div class="cheat-row" class:rated-row={!!rating}>
                   <details id={'revisionId' in row ? 'community-'+row.entryId : undefined}>
                     <summary><Icon name="expand" size={20} /><span>{row.name}{'custom' in row && row.custom ? ' · Added by you' : ''}
+                      {#if members}<small>Cheat pack · {members.length} {members.length === 1 ? 'cheat' : 'cheats'}</small>{/if}
                       {#if 'revisionId' in row}<small>Community cheat{row.masterCode ? ' · Includes required master code' : ''}</small>{/if}
                     </span></summary>
                     {#if 'credits' in row && mixedSources && row.credits}<small>Credits: {row.credits}</small>{/if}
-                    <pre>{'revisionId' in row ? installText(row) : row.content}</pre>
+                    {#if members && 'content' in row}
+                      <ul>{#each members as name}<li>{name}</li>{/each}</ul>
+                      <details><summary><Icon name="expand" size={20} />Preview cheat file</summary><pre>{row.content}</pre></details>
+                    {:else}
+                      <pre>{'revisionId' in row ? installText(row) : row.content}</pre>
+                    {/if}
                   </details>
                   {#if 'revisionId' in row}
                     <button class="md-button md-button--text cheat-secondary" onclick={()=>reporting=row}>Report a problem</button>
-                  {:else if communityEnabled && row.custom}
-                    <button class="md-button md-button--text cheat-secondary" onclick={()=>shareForm={section:row,buildId:group.buildId}}>Share</button>
+                  {:else if row.custom}
+                    <div class="cheat-secondary">
+                      {#if communityEnabled && !members}
+                        <button class="md-button md-button--text" onclick={()=>shareForm={section:row,buildId:group.buildId}}>Share</button>
+                      {/if}
+                      {#if row.singleEntry}
+                        <button class="md-icon-button" aria-label={`Delete ${row.name} from catalog`} disabled={working} onclick={()=>removeCustom(row.entryId,row.name)}><Icon name="delete" /></button>
+                      {/if}
+                    </div>
                   {/if}
                   {#if rating}
                     {@const total = rating.up + rating.down}
@@ -653,6 +670,8 @@
   .file-row, .cheat-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 0; border-bottom:1px solid var(--md-sys-color-outline-variant); } .file-row > div,.file-row > details,.cheat-row > details { flex:1; min-width:0; overflow-wrap:anywhere; }
   .cheat-row { flex-wrap:wrap; row-gap:0; }
   .cheat-row > details { flex-basis:160px; }
+  .cheat-row ul { margin:0; padding-inline-start:44px; }
+  .cheat-secondary { display:flex; align-items:center; }
   .cheat-install { inline-size:6rem; padding-inline:8px; }
   .rated-row { display:grid; grid-template-columns:minmax(0,1fr) auto 14.25rem 6rem; grid-template-areas:"name secondary rating install"; }
   .rated-row > details { grid-area:name; }

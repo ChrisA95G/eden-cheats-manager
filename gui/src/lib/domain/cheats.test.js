@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  catalogFileName,
   cheatFileName,
   cheatSortOrder,
   createInstalledIndex,
@@ -92,7 +93,6 @@ test('groupCheatEntries preserves build order, section provenance, and credits',
   );
   assert.deepEqual(groups[0].customEntries, [
     { entryId: 9, content: 'custom without a section' },
-    { entryId: 10, content: '[Custom]\n4' },
   ]);
 });
 
@@ -127,4 +127,21 @@ test('missing and unknown sort preferences default to custom first', () => {
   assert.equal(cheatSortOrder('unknown'), 'custom');
   assert.equal(cheatSortOrder('community'), 'community');
   assert.equal(cheatSortOrder('name'), 'name');
+});
+
+test('packs stay one installable row and only legacy multi-section entries need a separate delete action', () => {
+  const content = '{Master Code}\n20000000\n[One]\n1\n[Two]\n2';
+  const base = {buildId:'abc', content, credits:'', description:'', custom:true};
+  const [group] = groupCheatEntries([
+    {...base, id:1, packName:'Speed + HP'},
+    {...base, id:2},
+    {...base, id:3, content:'[Single]\n1'},
+  ]);
+  assert.equal(group.sections.length,4);
+  const [pack, one, two, single] = group.sections;
+  assert.equal(catalogFileName(pack, group.buildId), 'Speed + HP');
+  assert.equal(pack.content, content);
+  assert.deepEqual(pack.packMembers, ['One','Two']);
+  assert.deepEqual([pack,one,two,single].map(item => item.singleEntry), [true,false,false,true]);
+  assert.deepEqual(group.customEntries,[{entryId:2,content}]);
 });

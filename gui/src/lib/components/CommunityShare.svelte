@@ -1,6 +1,6 @@
 <script lang="ts">
   import Dialog from './ui/Dialog.svelte';
-  import { installText, normalizeCode, RIGHTS_CONFIRMATION } from '../domain/community-format.js';
+  import { installText, normalizeCode, shareFields, RIGHTS_CONFIRMATION } from '../domain/community-format.js';
   import { acknowledgeShare, share, type Revision, type ShareResult } from '../api/community';
   let { gameName, titleId, buildId, section, onclose, onview, ondispute }: {
     gameName:string, titleId:string, buildId:string, section:{name:string,content:string},
@@ -13,7 +13,10 @@
   let code = $state('');
   $effect.pre(() => {
     name = section.name;
-    code = section.content.split('\n').slice(1).join('\n').split(/^\s*\{[^\n}]+\}\s*$/m)[0].trim();
+    const fields = shareFields(section.content);
+    code = fields.code;
+    master = fields.masterCode;
+    needsMaster = !!fields.masterCode;
   });
   let needsMaster = $state(false);
   let master = $state('');
