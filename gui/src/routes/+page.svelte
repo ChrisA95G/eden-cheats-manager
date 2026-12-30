@@ -372,7 +372,7 @@
       <div class="library-slot"><LibraryPane games={libraryGames} {refreshPhase} {presenceLocation}
         packageLibrary={library.packageLibrary}
         refreshError={library.refreshError} {selectedTitleId} onselect={selectTitle} onrefresh={refreshLibrary} onsettings={openSettings}/></div>
-      <div class="workspace-slot"><GameWorkspace {lastCommunitySync} {communityEnabled} {communityVersion} {communityError} {refreshCommunity} {game} {platform} {settings} packageLibrary={library.packageLibrary}
+      <div class="workspace-slot"><GameWorkspace games={libraryGames} {lastCommunitySync} {communityEnabled} {communityVersion} {communityError} {refreshCommunity} {game} {platform} {settings} packageLibrary={library.packageLibrary}
         androidPackageStatus={packageStatus} {installMode} {presenceLocation} destinationId={edenAccess?.destinationId ?? ''}
         installFolderLabel={platform === 'android' ? edenAccess?.folderLabel ?? '' : ''} {pendingPicker} {contextRevision} onback={backToLibrary}
         onsettings={openSettings} onpickandroid={pickAndroid} onnotify={notify}/></div>

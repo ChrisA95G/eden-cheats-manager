@@ -2,12 +2,13 @@
   import { onMount, untrack } from 'svelte';
   import * as backend from '../api/backend.js';
   import { catalogFileName, cheatSortOptions, cheatSortOrder, createInstalledIndex, groupCheatEntries,
-    installedTupleKey, parseCheatSections, sectionActionKey, sortBuildCheats } from '../domain/cheats.js';
+    installedTupleKey, sectionActionKey, sortBuildCheats } from '../domain/cheats.js';
   import { ALL_BUILDS, fallbackCandidate, gameCheatTarget, gameVersionSelection, libraryCandidatesForGame, normalizeTitleId } from '../domain/library.js';
   import { installedVersions } from '../domain/library-preferences.js';
   import { createRequestRevisions } from '../domain/request-revisions.js';
   import * as community from '../api/community';
   import { installText, voteSummary } from '../domain/community-format.js';
+  import AddCheat from './AddCheat.svelte';
   import CommunityReport from './CommunityReport.svelte';
   import CommunityShare from './CommunityShare.svelte';
   import CommunityVotes from './CommunityVotes.svelte';
@@ -18,7 +19,7 @@
   /** @typedef {import('../api/types.js').AppSettings} AppSettings */
   /** @typedef {import('../domain/library.js').PackageCandidate} PackageCandidate */
   /** @typedef {{tone: 'info'|'success'|'error', message: string}} Notice */
-  /** @type {{game: import('../api/types.js').GameGroup|null, platform: import('../api/types.js').Platform,
+  /** @type {{game: import('../api/types.js').GameGroup|null, games:import('../api/types.js').GameGroup[], platform: import('../api/types.js').Platform,
    * settings: AppSettings, packageLibrary: import('../api/types.js').ManagedPackageLibrary|null,
    * androidPackageStatus: import('../api/types.js').PackageDiscoveryStatus|null,
    * installMode: import('../api/types.js').InstallMode, installFolderLabel: string,
@@ -27,7 +28,7 @@
    * pendingPicker: {id:number,kind:string}|null, contextRevision: number,
    * onback: ()=>void, onsettings: ()=>void, onpickandroid: (kind:'singlePackage')=>Promise<void>,
    * onnotify: (notice:Notice)=>void}} */
-  let { lastCommunitySync, communityEnabled, communityVersion, communityError, refreshCommunity, game, platform, settings, packageLibrary, androidPackageStatus, installMode, installFolderLabel,
+  let { lastCommunitySync, communityEnabled, communityVersion, communityError, refreshCommunity, game, games, platform, settings, packageLibrary, androidPackageStatus, installMode, installFolderLabel,
     destinationId, presenceLocation, pendingPicker, contextRevision, onback, onsettings, onpickandroid, onnotify } = $props();
 
   const id = $props.id();
@@ -74,12 +75,6 @@
   let inspecting = $state(false);
   let fallback = $state(/** @type {PackageCandidate|null} */ (null));
   let customOpen = $state(false);
-  let customBuild = $state('');
-  let customName = $state('');
-  let customCode = $state('');
-  let customFile = $derived(installText({ name: customName.trim(), code: customCode.trim(), masterCode: null }));
-  let customSections = $derived(customName.trim() ? parseCheatSections(customFile) : []);
-  let canSaveCustom = $derived(Boolean(customBuild.trim() && customName.trim() && customCode.trim()));
   let confirmation = $state(/** @type {{title:string, message:string, action:()=>Promise<void>}|null} */ (null));
   let catalogHeading = $state(/** @type {HTMLElement|null} */ (null));
   let installedHeading = $state(/** @type {HTMLElement|null} */ (null));
@@ -336,33 +331,23 @@
     confirmation = {title:'Delete custom entry?', message:prompt + ' Installed files will remain.',
       action:()=>mutate('catalog', async()=>{await backend.deleteCustomCheat(entryId); return 'Custom entry deleted.';})};
   }
-  function openCustom() {
-    customBuild = chosenBuild; customName = ''; customCode = '';
-    actionError = ''; customOpen = true;
-  }
-  /** @param {string} value */
-  function setCustomName(value) {
-    customName = value.replace(/[\[\]]/g, '');
-  }
-  /** @param {ClipboardEvent & {currentTarget: HTMLTextAreaElement}} event */
-  function pasteCustomCode(event) {
-    const field = event.currentTarget;
-    if (field.selectionEnd - field.selectionStart !== field.value.length) return;
-    const text = event.clipboardData?.getData('text/plain').trimStart() ?? '';
-    const header = /^\[([^\r\n]+)\][ \t]*(?:\r\n?|\n|$)/.exec(text);
-    if (!header) return;
-    event.preventDefault();
-    if (!customName.trim()) setCustomName(header[1]);
-    customCode = text.slice(header[0].length).replace(/\r\n?/g, '\n');
-  }
-  function saveCustom() {
-    if (!canSaveCustom || working) return;
+  /** @param {string} buildId @param {string} content */
+  function saveCustom(buildId, content) {
     const ctx = context();
-    const buildId = customBuild.trim();
-    const content = customFile;
     void mutate('catalog', async()=>{
       await backend.saveCustomCheat(ctx.titleId, buildId, content);
       return 'Cheat saved.';
+    });
+  }
+  /** @param {import('../api/types.js').CheatImport} draft */
+  function importCheats(draft) {
+    const ctx = context();
+    void mutate('catalog', async()=>{
+      const {added, skipped} = await backend.importCheats(ctx.titleId, draft);
+      if (!added) return draft.packName ? 'This pack is already in your catalog.' : 'All selected cheats are already in your catalog.';
+      const count = added + (added === 1 ? ' cheat' : ' cheats');
+      const result = draft.packName ? `Imported ${draft.packName} with ${count}.` : `Imported ${count}.`;
+      return skipped ? result + ` Skipped ${skipped} duplicate${skipped === 1 ? '' : 's'}.` : result;
     });
   }
   async function inspect() {
@@ -471,7 +456,7 @@
             {:else}
               <button class="md-button md-button--tonal" disabled={working} onclick={onsettings}><Icon name="key" size={20} />Connect Cheatslips</button>
             {/if}
-            <button class="md-button md-button--outlined" disabled={working} onclick={openCustom}><Icon name="add" size={20} />Add cheat</button>
+            <button class="md-button md-button--outlined" disabled={working} onclick={()=>{actionError='';customOpen=true;}}><Icon name="add" size={20} />Add cheat</button>
             <div class="catalog-tools">
               <label class="md-button md-button--text catalog-sort">Sort <Icon name="expand" size={18} />
                 <select aria-label="Sort cheats" value={sortOrder} onchange={event => setSortOrder(event.currentTarget.value)}>
@@ -600,20 +585,10 @@
   <CommunityShare gameName={game.baseName} titleId={catalogTitle} buildId={shareForm.buildId} section={shareForm.section}
     ondispute={row=>{shareForm=null;reporting=row;}} onclose={()=>shareForm=null} onview={viewShared} />
 {/if}
-<Dialog open={customOpen} fullScreen title="Add cheat" onclose={()=>customOpen=false}>
-  <form id="custom-cheat-form" onsubmit={(event)=>{event.preventDefault();saveCustom();}}>
-    <label class="md-field">Build ID<input bind:value={customBuild} required disabled={working} /></label>
-    <label class="md-field">Cheat name<input bind:value={() => customName, setCustomName} required disabled={working} /></label>
-    <label class="md-field">Cheat code<textarea bind:value={customCode} onpaste={pasteCustomCode} required disabled={working}></textarea></label>
-    {#if customSections.length}
-      <details open><summary>{customSections.length === 1 ? 'Preview cheat file' : 'Preview cheat files'}</summary>
-        {#each customSections as section}<pre>{section.content}</pre>{/each}
-      </details>
-    {/if}
-    {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
-  </form>
-  {#snippet actions()}<button class="md-button md-button--text" onclick={()=>customOpen=false}>Cancel</button><button class="md-button md-button--filled" type="submit" form="custom-cheat-form" disabled={working || !canSaveCustom}>Save cheat</button>{/snippet}
-</Dialog>
+{#if customOpen && game}
+  <AddCheat {game} {games} {chosenBuild} {working} error={actionError}
+    onclose={()=>customOpen=false} onsave={saveCustom} onimport={importCheats} />
+{/if}
 <Dialog open={confirmation !== null} title={confirmation?.title ?? 'Confirm'} onclose={()=>confirmation=null}>
   <p>{confirmation?.message}</p>
   {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
@@ -705,7 +680,6 @@
   .empty-art { display:grid; place-items:center; width:96px; height:96px; border-radius:28px; color:var(--md-sys-color-on-secondary-container); background:var(--md-sys-color-secondary-container); }
   .empty p { max-width:320px; font:var(--md-sys-typescale-body-medium); }
   .error { padding:12px; margin-block:8px; overflow-wrap:anywhere; border-radius:8px; color:var(--md-sys-color-on-error-container); background:var(--md-sys-color-error-container); }
-  form { display:grid; gap:16px; }
   @container cheats (max-width:40rem) {
     .rated-row { grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"name install" "rating rating"; }
     .rated-row:has(.cheat-secondary) { grid-template-areas:"name name" "rating rating" "secondary install"; }
